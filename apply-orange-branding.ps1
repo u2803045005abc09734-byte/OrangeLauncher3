@@ -377,6 +377,57 @@ Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" 
 '@ ''
 
 
+# Orange Client: "Custom Cape" navigation entry between Versions and Browse. It opens the Orange Network
+# panel, whose "Free Orange Capes" section publishes the player's static 64x32 cape.
+Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
+            target: NavTarget::Versions,
+            nav_label: t("oneclient.components.navbar.versions"),
+            over_art,
+        })
+'@ @'
+            target: NavTarget::Versions,
+            nav_label: t("oneclient.components.navbar.versions"),
+            over_art,
+        })
+        .child(NavLink {
+            active: false,
+            target: NavTarget::Capes,
+            nav_label: "Custom Cape",
+            over_art,
+        })
+'@
+Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
+    Versions,
+}
+
+#[derive(PartialEq)]
+struct NavLink {
+'@ @'
+    Versions,
+    /// Opens the Orange Network panel (free cape publisher)
+    Capes,
+}
+
+#[derive(PartialEq)]
+struct NavLink {
+'@
+Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
+        let target = self.target.clone();
+        let stack = use_home_stack();
+'@ @'
+        let target = self.target.clone();
+        let stack = use_home_stack();
+        let capes_dispatch = use_dispatch();
+'@
+Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
+                    NavTarget::Versions => match stack {
+'@ @'
+                    NavTarget::Capes => {
+                        capes_dispatch.toggle_social();
+                    }
+                    NavTarget::Versions => match stack {
+'@
+
 # Remove the legacy Wardrobe route itself, not only its navbar button.
 Replace-SourceText "packages/oneclient_app/src/routes.rs" 'Clusters, Debug, Home, Stats, Wardrobe,' 'Clusters, Debug, Home, Stats,'
 Replace-SourceText "packages/oneclient_app/src/routes.rs" @'
@@ -858,6 +909,9 @@ $checks = @(
 $navbarText = [System.IO.File]::ReadAllText((Get-SourceFile "packages/oneclient_app/src/components/navbar/app_navbar.rs"))
 if ($navbarText.Contains("Route::Wardrobe")) {
     throw "Orange branding verification failed: the Wardrobe navigation entry is still present."
+}
+if (-not ($navbarText.Contains('nav_label: "Custom Cape"') -and $navbarText.Contains("NavTarget::Capes =>") -and $navbarText.Contains("capes_dispatch"))) {
+    throw "Orange branding verification failed: the Custom Cape navigation entry was not applied."
 }
 
 $routesVerification = [System.IO.File]::ReadAllText((Get-SourceFile "packages/oneclient_app/src/routes.rs"))
