@@ -39,7 +39,9 @@ struct AppState {
 /// Small in-memory fixed-window rate limiter (per client IP). Protects against brute force and flooding.
 #[derive(Clone, Default)]
 struct RateLimiter {
-    hits: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, bool), (std::time::Instant, u32)>>>,
+    hits: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<(String, bool), (std::time::Instant, u32)>>,
+    >,
 }
 
 const RATE_WINDOW_SECS: u64 = 60;
@@ -48,13 +50,21 @@ const RATE_LIMIT_AUTH: u32 = 20;
 
 impl RateLimiter {
     fn allow(&self, client: &str, auth_route: bool) -> bool {
-        let limit = if auth_route { RATE_LIMIT_AUTH } else { RATE_LIMIT_GENERAL };
+        let limit = if auth_route {
+            RATE_LIMIT_AUTH
+        } else {
+            RATE_LIMIT_GENERAL
+        };
         let now = std::time::Instant::now();
-        let Ok(mut hits) = self.hits.lock() else { return true };
+        let Ok(mut hits) = self.hits.lock() else {
+            return true;
+        };
         if hits.len() > 20_000 {
             hits.retain(|_, (start, _)| now.duration_since(*start).as_secs() < RATE_WINDOW_SECS);
         }
-        let entry = hits.entry((client.to_owned(), auth_route)).or_insert((now, 0));
+        let entry = hits
+            .entry((client.to_owned(), auth_route))
+            .or_insert((now, 0));
         if now.duration_since(entry.0).as_secs() >= RATE_WINDOW_SECS {
             *entry = (now, 0);
         }
@@ -63,7 +73,11 @@ impl RateLimiter {
     }
 }
 
-async fn rate_limit(State(limiter): State<RateLimiter>, request: Request, next: middleware::Next) -> Response {
+async fn rate_limit(
+    State(limiter): State<RateLimiter>,
+    request: Request,
+    next: middleware::Next,
+) -> Response {
     let client = request
         .headers()
         .get("x-forwarded-for")
@@ -73,7 +87,11 @@ async fn rate_limit(State(limiter): State<RateLimiter>, request: Request, next: 
         .unwrap_or_else(|| "unknown".to_owned());
     let auth_route = request.uri().path().starts_with("/v1/auth/");
     if !limiter.allow(&client, auth_route) {
-        return (StatusCode::TOO_MANY_REQUESTS, "Too many requests, slow down.").into_response();
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many requests, slow down.",
+        )
+            .into_response();
     }
     next.run(request).await
 }
@@ -316,7 +334,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/capes/player/{minecraft_uuid}", get(get_public_cape))
         .merge(protected_routes)
         .with_state(state)
-        .layer(middleware::from_fn_with_state(RateLimiter::default(), rate_limit))
+        .layer(middleware::from_fn_with_state(
+            RateLimiter::default(),
+            rate_limit,
+        ))
         .layer(TraceLayer::new_for_http())
         .layer(cors);
 
