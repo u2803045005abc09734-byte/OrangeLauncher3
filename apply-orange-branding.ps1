@@ -415,6 +415,9 @@ Replace-SourceText "packages/oneclient_app/src/view/app/mod.rs" 'pub use wardrob
 ' 'pub use capes::Capes;
 '
 
+# The launcher name Minecraft reports (F3 screen, crash reports, window brand).
+Replace-SourceText "packages/oneclient_mc/src/arguments.rs" '.replace("${launcher_name}", "OneClient")' '.replace("${launcher_name}", "OrangeClient")'
+
 # Discord Rich Presence: use the Orange Client asset key. The application name and its
 # uploaded assets come from the Discord application whose ID is set in the
 # ORANGE_CLIENT_DISCORD_CLIENT_ID GitHub secret (create it with the name "Orange Client").

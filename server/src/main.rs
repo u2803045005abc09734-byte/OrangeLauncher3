@@ -27,7 +27,8 @@ use uuid::Uuid;
 const DUMMY_PASSWORD_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$YmFkIHNhbHQh$DqHGwv6NQV0VcaJi7jeF1E8IpfMXmXcpq4r2kKyqpXk";
 
-const MAX_CAPE_BYTES: usize = 256 * 1024;
+const MAX_CAPE_BYTES: usize = 1024 * 1024;
+const MAX_CAPE_WIDTH: u32 = 1024;
 
 #[derive(Clone)]
 struct AppState {
@@ -950,7 +951,7 @@ async fn get_my_cape(
     }))
 }
 
-/// Publishes or replaces the account's single cape. Cape uploads must be valid 64x32 PNGs.
+/// Publishes or replaces the account's single cape. Cape uploads must be valid PNGs of 64x32 or an HD multiple of it.
 async fn upload_cape(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1114,9 +1115,7 @@ fn contains_apng_chunks(data: &[u8]) -> bool {
 /// Validate the PNG container and fully decode the small cape texture before storing it.
 fn validate_cape_png(data: &[u8]) -> ApiResult<()> {
     if data.is_empty() || data.len() > MAX_CAPE_BYTES {
-        return Err(ApiError::bad_request(
-            "cape PNG must be smaller than 256 KiB",
-        ));
+        return Err(ApiError::bad_request("cape PNG must be smaller than 1 MiB"));
     }
     if contains_apng_chunks(data) {
         return Err(ApiError::bad_request("animated PNG capes are not allowed"));
@@ -1128,9 +1127,10 @@ fn validate_cape_png(data: &[u8]) -> ApiResult<()> {
         .map_err(|_| ApiError::bad_request("cape upload is not a valid PNG"))?;
 
     let info = reader.info();
-    if info.width != 64 || info.height != 32 {
+    let (width, height) = (info.width, info.height);
+    if width < 64 || width > MAX_CAPE_WIDTH || width % 64 != 0 || height != width / 2 {
         return Err(ApiError::bad_request(
-            "cape PNG must be exactly 64x32 pixels",
+            "cape PNG must be 64x32 or an HD multiple of it (128x64, 256x128, ...)",
         ));
     }
 

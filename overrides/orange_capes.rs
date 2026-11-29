@@ -8,11 +8,17 @@ use crate::theme::{colors, rounded, text_size};
 use crate::ui::border_all_color;
 
 // Minecraft cape texture: 64x32 PNG. Only the top-left 22x17 area is used by the game.
-const TEX_W: usize = 64;
-const TEX_H: usize = 32;
+const BASE_W: usize = 64;
+const BASE_H: usize = 32;
 const GRID_W: usize = 22;
 const GRID_H: usize = 17;
-const CELL: f32 = 20.;
+/// Largest scale that can be painted by hand (1 = 64x32, 2 = 128x64). Bigger HD images can be uploaded.
+const MAX_PAINT_SCALE: usize = 2;
+const CANVAS_W: f32 = 440.;
+
+fn cell_size(scale: usize) -> f32 {
+    CANVAS_W / (GRID_W * scale) as f32
+}
 
 type Pixels = Vec<u32>;
 
@@ -48,28 +54,58 @@ fn unpack(value: u32) -> Color {
     Color::from_argb((value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
 
-fn default_cape() -> Pixels {
-    let mut pixels = vec![0u32; TEX_W * TEX_H];
-    let base = pack(Color::from_argb(255, 255, 122, 0));
-    let light = pack(Color::from_argb(255, 255, 160, 64));
-    let dark = pack(Color::from_argb(255, 200, 90, 0));
-    for y in 0..GRID_H {
-        for x in 0..GRID_W {
-            if let Some((fx, fy, _, _)) = face_of(x, y) {
-                let edge = x == fx || y == fy;
-                pixels[y * TEX_W + x] = if (fx, fy) == (12, 1) { dark } else if edge { light } else { base };
+fn face_rect(x: usize, y: usize, scale: usize) -> Option<(usize, usize, usize, usize)> {
+    let (fx, fy, fw, fh) = face_of(x / scale, y / scale)?;
+    Some((fx * scale, fy * scale, fw * scale, fh * scale))
+}
+
+/// Template colours follow Mojang's cape template: every face has its own colour.
+fn template(scale: usize) -> Pixels {
+    let tex_w = BASE_W * scale;
+    let mut pixels = vec![0u32; tex_w * BASE_H * scale];
+    let colors = [
+        pack(Color::from_argb(255, 86, 168, 78)),  // outside: green
+        pack(Color::from_argb(255, 201, 74, 74)),  // inside: red
+        pack(Color::from_argb(255, 74, 120, 214)), // top: blue
+        pack(Color::from_argb(255, 225, 205, 80)), // bottom: yellow
+        pack(Color::from_argb(255, 150, 84, 205)), // right edge: purple
+        pack(Color::from_argb(255, 72, 190, 205)), // left edge: cyan
+    ];
+    for y in 0..GRID_H * scale {
+        for x in 0..GRID_W * scale {
+            if let Some(index) = FACES
+                .iter()
+                .position(|&(fx, fy, fw, fh)| {
+                    let (bx, by) = (x / scale, y / scale);
+                    bx >= fx && bx < fx + fw && by >= fy && by < fy + fh
+                })
+            {
+                pixels[y * tex_w + x] = colors[index];
             }
         }
     }
     pixels
 }
 
-fn encode_png(pixels: &[u32]) -> Result<Vec<u8>, String> {
-    let mut image = image::RgbaImage::new(TEX_W as u32, TEX_H as u32);
+/// Nearest-neighbour conversion between the paintable scales.
+fn rescale(pixels: &[u32], from: usize, to: usize) -> Pixels {
+    let (from_w, to_w) = (BASE_W * from, BASE_W * to);
+    let mut out = vec![0u32; to_w * BASE_H * to];
+    for y in 0..BASE_H * to {
+        for x in 0..to_w {
+            out[y * to_w + x] = pixels[(y * from / to) * from_w + (x * from / to)];
+        }
+    }
+    out
+}
+
+fn encode_png(pixels: &[u32], scale: usize) -> Result<Vec<u8>, String> {
+    let tex_w = BASE_W * scale;
+    let mut image = image::RgbaImage::new(tex_w as u32, (BASE_H * scale) as u32);
     for (index, value) in pixels.iter().enumerate() {
         image.put_pixel(
-            (index % TEX_W) as u32,
-            (index / TEX_W) as u32,
+            (index % tex_w) as u32,
+            (index / tex_w) as u32,
             image::Rgba([(value >> 16) as u8, (value >> 8) as u8, *value as u8, (value >> 24) as u8]),
         );
     }
@@ -80,19 +116,22 @@ fn encode_png(pixels: &[u32]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
-    if bytes.len() > 256 * 1024 {
-        return Err("Cape PNG must be 256 KiB or smaller.".to_string());
+/// Accepts 64x32 and HD multiples (128x64, 256x128, ... up to 1024x512), at most 1 MiB.
+fn decode_png(bytes: &[u8]) -> Result<(Pixels, usize), String> {
+    if bytes.len() > 1024 * 1024 {
+        return Err("Cape PNG must be 1 MiB or smaller.".to_string());
     }
     let decoded = image::load_from_memory(bytes).map_err(|_| "That file is not a valid PNG image.".to_string())?;
-    if decoded.width() != TEX_W as u32 || decoded.height() != TEX_H as u32 {
-        return Err("Cape images must be exactly 64×32 pixels.".to_string());
+    let (w, h) = (decoded.width() as usize, decoded.height() as usize);
+    if w < 64 || w > 1024 || w % 64 != 0 || h != w / 2 {
+        return Err("Cape images must be 64×32 or an HD multiple of it (128×64, 256×128 …).".to_string());
     }
     let rgba = decoded.to_rgba8();
-    Ok(rgba
+    let pixels = rgba
         .pixels()
         .map(|p| ((p[3] as u32) << 24) | ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32)
-        .collect())
+        .collect();
+    Ok((pixels, w / 64))
 }
 
 #[derive(Clone, PartialEq)]
@@ -107,7 +146,8 @@ pub struct Capes;
 
 impl Component for Capes {
     fn render(&self) -> impl IntoElement {
-        let mut pixels = use_state(default_cape);
+        let mut pixels = use_state(|| template(1));
+        let mut scale = use_state(|| 1usize);
         let mut color = use_state(|| Color::from_argb(255, 255, 122, 0));
         let mut tool = use_state(|| Tool::Paint);
         let mut dragging = use_state(|| false);
@@ -123,17 +163,23 @@ impl Component for Capes {
         // Painting at a window position
         let paint_at = move |point: CursorPoint, press: bool| {
             let mut pixels = pixels;
+            let s = *scale.peek();
+            if s > MAX_PAINT_SCALE {
+                return;
+            }
+            let tex_w = BASE_W * s;
+            let cell = cell_size(s) as f64;
             let area = canvas_area.read().to_f64();
-            let fx = (point.x - area.min_x()) / CELL as f64;
-            let fy = (point.y - area.min_y()) / CELL as f64;
+            let fx = (point.x - area.min_x()) / cell;
+            let fy = (point.y - area.min_y()) / cell;
             if fx < 0. || fy < 0. {
                 return;
             }
             let (x, y) = (fx as usize, fy as usize);
-            if x >= GRID_W || y >= GRID_H {
+            if x >= GRID_W * s || y >= GRID_H * s {
                 return;
             }
-            let Some((face_x, face_y, face_w, face_h)) = face_of(x, y) else { return };
+            let Some((face_x, face_y, face_w, face_h)) = face_rect(x, y, s) else { return };
             let value = match *tool.peek() {
                 Tool::Erase => 0,
                 _ => pack(*color.peek()),
@@ -145,51 +191,71 @@ impl Component for Capes {
                 }
                 for yy in face_y..face_y + face_h {
                     for xx in face_x..face_x + face_w {
-                        next[yy * TEX_W + xx] = value;
+                        next[yy * tex_w + xx] = value;
                     }
                 }
             } else {
-                if next[y * TEX_W + x] == value {
+                if next[y * tex_w + x] == value {
                     return;
                 }
-                next[y * TEX_W + x] = value;
+                next[y * tex_w + x] = value;
             }
             pixels.set(next);
         };
 
         // ---- Editor canvas ----
         let current_pixels = pixels.read().clone();
+        let current_scale = *scale.read();
+        let editable = current_scale <= MAX_PAINT_SCALE;
+        let cell = cell_size(current_scale);
+        let tex_w = BASE_W * current_scale;
+        let canvas_h = cell * (GRID_H * current_scale) as f32;
         let mut rows = rect().vertical();
-        for y in 0..GRID_H {
-            let mut row = rect().horizontal();
-            for x in 0..GRID_W {
-                let background = if face_of(x, y).is_some() {
-                    let value = current_pixels[y * TEX_W + x];
-                    if value >> 24 == 0 {
-                        if (x + y) % 2 == 0 {
-                            Color::from_argb(255, 70, 70, 78)
+        if editable {
+            for y in 0..GRID_H * current_scale {
+                let mut row = rect().horizontal();
+                for x in 0..GRID_W * current_scale {
+                    let background = if face_rect(x, y, current_scale).is_some() {
+                        let value = current_pixels[y * tex_w + x];
+                        if value >> 24 == 0 {
+                            if (x + y) % 2 == 0 {
+                                Color::from_argb(255, 70, 70, 78)
+                            } else {
+                                Color::from_argb(255, 92, 92, 100)
+                            }
                         } else {
-                            Color::from_argb(255, 92, 92, 100)
+                            unpack(value)
                         }
                     } else {
-                        unpack(value)
-                    }
-                } else {
-                    Color::from_argb(255, 22, 22, 26)
-                };
-                row = row.child(
-                    rect()
-                        .width(Size::px(CELL))
-                        .height(Size::px(CELL))
-                        .background(background),
-                );
+                        Color::from_argb(255, 22, 22, 26)
+                    };
+                    row = row.child(rect().width(Size::px(cell)).height(Size::px(cell)).background(background));
+                }
+                rows = rows.child(row);
             }
-            rows = rows.child(row);
+        } else {
+            rows = rows.child(
+                rect()
+                    .width(Size::px(CANVAS_W))
+                    .height(Size::px(canvas_h))
+                    .center()
+                    .padding(Gaps::new_all(16.))
+                    .child(
+                        label()
+                            .text(format!(
+                                "HD cape loaded ({}×{}). It is too detailed to paint here — check the preview and press Publish, or upload another PNG.",
+                                tex_w,
+                                BASE_H * current_scale
+                            ))
+                            .font_size(text_size(12.))
+                            .color(colors::fg_secondary()),
+                    ),
+            );
         }
 
         let canvas = rect()
-            .width(Size::px(CELL * GRID_W as f32))
-            .height(Size::px(CELL * GRID_H as f32))
+            .width(Size::px(CANVAS_W))
+            .height(Size::px(canvas_h))
             .corner_radius(rounded(6.))
             .overflow(Overflow::Clip)
             .cursor(CursorIcon::Pointer)
@@ -214,10 +280,10 @@ impl Component for Capes {
         // ---- Preview: your own skin wearing the cape, seen from behind (drag to rotate) ----
         let account_query = crate::hooks::use_current_account();
         let preview_id = crate::hooks::try_default_account(&account_query).map(|account| account.id);
-        let cape_bytes = encode_png(&current_pixels).ok().map(bytes::Bytes::from);
+        let cape_bytes = encode_png(&current_pixels, current_scale).ok().map(bytes::Bytes::from);
         let preview = rect()
             .width(Size::px(200.))
-            .height(Size::px(CELL * GRID_H as f32))
+            .height(Size::px(canvas_h))
             .center()
             .overflow(Overflow::Clip)
             .corner_radius(rounded(12.))
@@ -285,6 +351,7 @@ impl Component for Capes {
         // Open a PNG file into the editor
         let open_file = {
             let mut pixels = pixels;
+            let mut scale = scale;
             let mut message = message;
             Button::new()
                 .secondary()
@@ -292,14 +359,15 @@ impl Component for Capes {
                 .on_press(move |_| {
                     spawn_global(async move {
                         if let Some(handle) = rfd::AsyncFileDialog::new()
-                            .set_title("Choose a 64×32 cape PNG")
+                            .set_title("Choose a cape PNG (64×32 or HD)")
                             .add_filter("PNG image", &["png"])
                             .pick_file()
                             .await
                         {
                             match tokio::fs::read(handle.path()).await {
                                 Ok(bytes) => match decode_png(&bytes) {
-                                    Ok(loaded) => {
+                                    Ok((loaded, loaded_scale)) => {
+                                        scale.set(loaded_scale);
                                         pixels.set(loaded);
                                         message.set(Some("PNG loaded. Edit it or press Publish.".to_string()));
                                     }
@@ -318,7 +386,11 @@ impl Component for Capes {
             Button::new()
                 .ghost()
                 .size(ButtonSize::Small)
-                .on_press(move |_| pixels.set(default_cape()))
+                .on_press(move |_| {
+                    let s = (*scale.peek()).min(MAX_PAINT_SCALE);
+                    scale.set(s);
+                    pixels.set(template(s));
+                })
                 .text("Reset template")
         };
         let clear = {
@@ -326,8 +398,33 @@ impl Component for Capes {
             Button::new()
                 .ghost()
                 .size(ButtonSize::Small)
-                .on_press(move |_| pixels.set(vec![0u32; TEX_W * TEX_H]))
+                .on_press(move |_| {
+                    let s = (*scale.peek()).min(MAX_PAINT_SCALE);
+                    scale.set(s);
+                    pixels.set(vec![0u32; BASE_W * s * BASE_H * s]);
+                })
                 .text("Clear")
+        };
+        let resolution_button = |text: &'static str, target: usize| {
+            let mut pixels = pixels;
+            let mut scale = scale;
+            Button::new()
+                .variant(if current_scale == target { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+                .size(ButtonSize::Small)
+                .on_press(move |_| {
+                    let from = *scale.peek();
+                    if from == target {
+                        return;
+                    }
+                    if from <= MAX_PAINT_SCALE {
+                        let converted = rescale(&pixels.peek(), from, target);
+                        pixels.set(converted);
+                    } else {
+                        pixels.set(template(target));
+                    }
+                    scale.set(target);
+                })
+                .text(text)
         };
 
         // Publish
@@ -342,10 +439,11 @@ impl Component for Capes {
                 .on_press(move |_| {
                     let Some(active) = session.clone() else { return };
                     let data = pixels.peek().clone();
+                    let publish_scale = *scale.peek();
                     spawn_global(async move {
                         busy.set(true);
                         let result = async {
-                            let png = encode_png(&data)?;
+                            let png = encode_png(&data, publish_scale)?;
                             orange_api::publish_cape(&active.access_token, png).await
                         }
                         .await;
@@ -464,7 +562,7 @@ impl Component for Capes {
             )
             .child(
                 label()
-                    .text("Paint your own cape on the template or upload a 64×32 PNG. Other Orange Client players see it in game.")
+                    .text("Paint your own cape on the template or upload a PNG (64×32 or HD, e.g. 128×64). Other Orange Client players see it in game.")
                     .font_size(text_size(12.))
                     .color(colors::fg_secondary()),
             )
@@ -490,6 +588,15 @@ impl Component for Capes {
                     })),
             )
             .child(palette)
+            .child(
+                rect()
+                    .horizontal()
+                    .spacing(8.)
+                    .cross_align(Alignment::Center)
+                    .child(label().text("Resolution").font_size(text_size(11.)).color(colors::fg_secondary()))
+                    .child(resolution_button("64×32", 1))
+                    .child(resolution_button("128×64 HD", 2)),
+            )
             .child(
                 rect()
                     .horizontal()
