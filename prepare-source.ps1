@@ -84,6 +84,11 @@ $securityOverrides = @(
         AllowCreate = $true
     },
     @{
+        Source = "orange_capes.rs"
+        Destination = "packages/oneclient_app/src/view/app/capes.rs"
+        AllowCreate = $true
+    },
+    @{
         Source = "orange_social_panel.rs"
         Destination = "packages/oneclient_app/src/view/chat/panel.rs"
     }

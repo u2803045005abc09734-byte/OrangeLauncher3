@@ -377,8 +377,7 @@ Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" 
 '@ ''
 
 
-# Orange Client: "Custom Cape" navigation entry between Versions and Browse. It opens the Orange Network
-# panel, whose "Free Orange Capes" section publishes the player's static 64x32 cape.
+# Orange Client: own "Custom Capes" page (pixel editor + PNG upload) between Versions and Browse.
 Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
             target: NavTarget::Versions,
             nav_label: t("oneclient.components.navbar.versions"),
@@ -390,56 +389,31 @@ Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" 
             over_art,
         })
         .child(NavLink {
-            active: false,
-            target: NavTarget::Capes,
-            nav_label: "Custom Cape",
+            active: route == Route::Capes {},
+            target: NavTarget::Route(Route::Capes {}),
+            nav_label: "Custom Capes",
             over_art,
         })
 '@
-Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
-    Versions,
-}
-
-#[derive(PartialEq)]
-struct NavLink {
-'@ @'
-    Versions,
-    /// Opens the Orange Network panel (free cape publisher)
-    Capes,
-}
-
-#[derive(PartialEq)]
-struct NavLink {
-'@
-Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
-        let target = self.target.clone();
-        let stack = use_home_stack();
-'@ @'
-        let target = self.target.clone();
-        let stack = use_home_stack();
-        let capes_dispatch = use_dispatch();
-'@
-Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" @'
-                    NavTarget::Versions => match stack {
-'@ @'
-                    NavTarget::Capes => {
-                        capes_dispatch.toggle_social();
-                    }
-                    NavTarget::Versions => match stack {
-'@
 
 # Remove the legacy Wardrobe route itself, not only its navbar button.
-Replace-SourceText "packages/oneclient_app/src/routes.rs" 'Clusters, Debug, Home, Stats, Wardrobe,' 'Clusters, Debug, Home, Stats,'
+Replace-SourceText "packages/oneclient_app/src/routes.rs" 'Clusters, Debug, Home, Stats, Wardrobe,' 'Clusters, Debug, Home, Stats, Capes,'
 Replace-SourceText "packages/oneclient_app/src/routes.rs" @'
             #[route("/app/wardrobe")]
             Wardrobe {},
-'@ ''
+'@ @'
+            #[route("/app/capes")]
+            Capes {},
+'@
 Replace-SourceText "packages/oneclient_app/src/routes.rs" '            Route::Wardrobe { .. } => t("oneclient.routes.wardrobe"),
-' ''
+' '            Route::Capes { .. } => "Custom Capes",
+'
 Replace-SourceText "packages/oneclient_app/src/view/app/mod.rs" 'mod wardrobe;
-' ''
+' 'mod capes;
+'
 Replace-SourceText "packages/oneclient_app/src/view/app/mod.rs" 'pub use wardrobe::Wardrobe;
-' ''
+' 'pub use capes::Capes;
+'
 
 # Discord Rich Presence: use the Orange Client asset key. The application name and its
 # uploaded assets come from the Discord application whose ID is set in the
@@ -910,12 +884,12 @@ $navbarText = [System.IO.File]::ReadAllText((Get-SourceFile "packages/oneclient_
 if ($navbarText.Contains("Route::Wardrobe")) {
     throw "Orange branding verification failed: the Wardrobe navigation entry is still present."
 }
-if (-not ($navbarText.Contains('nav_label: "Custom Cape"') -and $navbarText.Contains("NavTarget::Capes =>") -and $navbarText.Contains("capes_dispatch"))) {
+if (-not ($navbarText.Contains('nav_label: "Custom Capes"') -and $navbarText.Contains("Route::Capes"))) {
     throw "Orange branding verification failed: the Custom Cape navigation entry was not applied."
 }
 
 $routesVerification = [System.IO.File]::ReadAllText((Get-SourceFile "packages/oneclient_app/src/routes.rs"))
-if ($routesVerification.Contains("/app/wardrobe") -or $routesVerification.Contains("Route::Wardrobe") -or $routesVerification.Contains("Wardrobe,")) {
+if ($routesVerification.Contains("/app/wardrobe") -or $routesVerification.Contains("Route::Wardrobe") -or $routesVerification.Contains("Wardrobe,") -or -not $routesVerification.Contains("/app/capes")) {
     throw "Orange Client verification failed: the old Wardrobe route is still registered."
 }
 $appModulesVerification = [System.IO.File]::ReadAllText((Get-SourceFile "packages/oneclient_app/src/view/app/mod.rs"))

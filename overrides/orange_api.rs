@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use freya::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -533,4 +534,84 @@ mod windows_dpapi {
         }
         take_blob(&mut output)
     }
+}
+
+/// Single sign-in: reuses the launcher's Microsoft/Minecraft account. A saved Orange session is
+/// reused while it belongs to this account and the server still accepts it; otherwise the
+/// Minecraft token of the launcher account is exchanged once for a new session (no second login).
+pub async fn ensure_session(account_id: Uuid) -> Result<OrangeSession, String> {
+    if let Ok(Some(saved)) = load_saved_session().await {
+        if saved.minecraft_account_id == Some(account_id) && me(&saved.access_token).await.is_ok() {
+            return Ok(saved);
+        }
+    }
+
+    let minecraft = crate::launcher::state()
+        .map_err(|error| error.to_string())?
+        .auth
+        .account_for_launch(account_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !minecraft.is_microsoft() || minecraft.access_token.is_empty() {
+        return Err("Sign in with a Microsoft Minecraft account in the launcher first.".to_string());
+    }
+
+    // The free Orange server may be asleep; give it a few tries to wake up.
+    let mut last_error = String::new();
+    for attempt in 0..4 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        }
+        match minecraft_login(&minecraft.access_token, account_id).await {
+            Ok(session) => {
+                let _ = save_session(&session).await;
+                return Ok(session);
+            }
+            Err(error) if error.starts_with("AUTH:") => {
+                return Err(error.trim_start_matches("AUTH:").trim().to_string());
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+/// Starts the single sign-in once per launcher account as soon as a Microsoft account is available.
+pub fn use_auto_session(
+    mut session: State<Option<OrangeSession>>,
+    mut message: State<Option<String>>,
+    mut busy: State<bool>,
+    on_ready: impl Fn(OrangeSession) + 'static,
+) {
+    let query = crate::hooks::use_current_account();
+    let account = crate::hooks::try_default_account(&query);
+    let attempted = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<Uuid>)));
+    let Some(account) = account else { return };
+    if !account.is_microsoft() || account.needs_sign_in() || attempted.get() == Some(account.id) {
+        return;
+    }
+    attempted.set(Some(account.id));
+    let account_id = account.id;
+    spawn_global(async move {
+        busy.set(true);
+        match ensure_session(account_id).await {
+            Ok(auth) => {
+                session.set(Some(auth.clone()));
+                on_ready(auth);
+            }
+            Err(error) => message.set(Some(error)),
+        }
+        busy.set(false);
+    });
+}
+
+/// Removes the current account's published cape.
+pub async fn delete_cape(token: &str) -> Result<(), String> {
+    let response = HTTP
+        .delete(api_url("/v1/capes/me"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "Could not reach the Orange cape server.".to_string())?;
+    check_response(response).await
 }

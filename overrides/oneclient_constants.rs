@@ -10,9 +10,13 @@ pub const MICROSOFT_CLIENT_ID: &str = match option_env!("ORANGE_CLIENT_MICROSOFT
     _ => UPSTREAM_MICROSOFT_CLIENT_ID,
 };
 pub const MINECRAFT_SCOPES: &str = "XboxLive.SignIn XboxLive.offline_access";
-// Never embed a private CurseForge API key in a distributed desktop application.
-// Requests requiring private credentials must go through a protected backend.
-pub const CURSEFORGE_API_KEY: &str = "";
+// CurseForge only answers requests that carry an API key. The key is injected at build time
+// (GitHub secret ORANGE_CLIENT_CURSEFORGE_API_KEY); players can also enter their own in
+// Settings > APIs. Without a key CurseForge mods cannot be listed or downloaded.
+pub const CURSEFORGE_API_KEY: &str = match option_env!("ORANGE_CLIENT_CURSEFORGE_API_KEY") {
+    Some(key) => key,
+    None => "",
+};
 pub const DISCORD_CLIENT_ID: &str = match option_env!("ORANGE_CLIENT_DISCORD_CLIENT_ID") {
     Some(id) => id,
     None => "",
