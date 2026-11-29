@@ -145,7 +145,7 @@ impl Component for CommunityCapes {
         let mut left = rect()
             .vertical()
             .width(Size::fill())
-            .padding(Gaps::new(0., 20., 40., 40.))
+            .padding(Gaps::new(0., 20., 40., 12.))
             .spacing(12.)
             .child(
                 label()

@@ -551,7 +551,7 @@ impl Component for Capes {
         let mut body = rect()
             .vertical()
             .width(Size::fill())
-            .padding(Gaps::new(0., 40., 40., 40.))
+            .padding(Gaps::new(0., 40., 40., 12.))
             .spacing(14.)
             .child(
                 label()
