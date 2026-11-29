@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use freya::prelude::*;
 
-use crate::components::{Button, ButtonSize, ButtonVariant, ColorPicker, LocalImage, ScrollArea};
+use crate::components::{Button, ButtonSize, ButtonVariant, ColorPicker, LocalImage, PlayerModel, ScrollArea};
 use crate::orange_api::{self, OrangeSession};
 use crate::theme::{colors, rounded, text_size};
+use crate::ui::border_all_color;
 
 // Minecraft cape texture: 64x32 PNG. Only the top-left 22x17 area is used by the game.
 const TEX_W: usize = 64;
@@ -210,17 +211,31 @@ impl Component for Capes {
             .on_global_pointer_up(move |_| dragging.set_if_modified(false))
             .child(rows);
 
-        // ---- Preview: how the cape looks on a player's back ----
-        let mut preview = rect().vertical();
-        for y in 1..17 {
-            let mut row = rect().horizontal();
-            for x in 1..11 {
-                let value = current_pixels[y * TEX_W + x];
-                let background = if value >> 24 == 0 { Color::from_argb(255, 40, 40, 46) } else { unpack(value) };
-                row = row.child(rect().width(Size::px(8.)).height(Size::px(8.)).background(background));
-            }
-            preview = preview.child(row);
-        }
+        // ---- Preview: your own skin wearing the cape, seen from behind (drag to rotate) ----
+        let account_query = crate::hooks::use_current_account();
+        let preview_id = crate::hooks::try_default_account(&account_query).map(|account| account.id);
+        let cape_bytes = encode_png(&current_pixels).ok().map(bytes::Bytes::from);
+        let preview = rect()
+            .width(Size::px(200.))
+            .height(Size::px(CELL * GRID_H as f32))
+            .center()
+            .overflow(Overflow::Clip)
+            .corner_radius(rounded(12.))
+            .background(colors::component_bg())
+            .border(border_all_color(1., colors::component_border()))
+            .child(match preview_id {
+                Some(id) => PlayerModel::new(id.to_string())
+                    .yaw(2.64)
+                    .cape(cape_bytes)
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .into_element(),
+                None => label()
+                    .text("Sign in to see your skin")
+                    .font_size(text_size(11.))
+                    .color(colors::fg_secondary())
+                    .into_element(),
+            });
 
         // ---- Toolbar ----
         let current_tool = *tool.read();
@@ -486,7 +501,7 @@ impl Component for Capes {
                             .spacing(6.)
                             .child(
                                 label()
-                                    .text("Back view")
+                                    .text("Preview with your skin · drag to rotate")
                                     .font_size(text_size(11.))
                                     .color(colors::fg_secondary()),
                             )
