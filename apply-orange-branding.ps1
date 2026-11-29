@@ -394,25 +394,36 @@ Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" 
             nav_label: "Custom Capes",
             over_art,
         })
+        .child(NavLink {
+            active: route == Route::CommunityCapes {},
+            target: NavTarget::Route(Route::CommunityCapes {}),
+            nav_label: "Community Capes",
+            over_art,
+        })
 '@
 
 # Remove the legacy Wardrobe route itself, not only its navbar button.
-Replace-SourceText "packages/oneclient_app/src/routes.rs" 'Clusters, Debug, Home, Stats, Wardrobe,' 'Clusters, Debug, Home, Stats, Capes,'
+Replace-SourceText "packages/oneclient_app/src/routes.rs" 'Clusters, Debug, Home, Stats, Wardrobe,' 'Clusters, Debug, Home, Stats, Capes, CommunityCapes,'
 Replace-SourceText "packages/oneclient_app/src/routes.rs" @'
             #[route("/app/wardrobe")]
             Wardrobe {},
 '@ @'
             #[route("/app/capes")]
             Capes {},
+            #[route("/app/community-capes")]
+            CommunityCapes {},
 '@
 Replace-SourceText "packages/oneclient_app/src/routes.rs" '            Route::Wardrobe { .. } => t("oneclient.routes.wardrobe"),
 ' '            Route::Capes { .. } => "Custom Capes",
+            Route::CommunityCapes { .. } => "Community Capes",
 '
 Replace-SourceText "packages/oneclient_app/src/view/app/mod.rs" 'mod wardrobe;
 ' 'mod capes;
+mod community_capes;
 '
 Replace-SourceText "packages/oneclient_app/src/view/app/mod.rs" 'pub use wardrobe::Wardrobe;
 ' 'pub use capes::Capes;
+pub use community_capes::CommunityCapes;
 '
 
 # The launcher name Minecraft reports (F3 screen, crash reports, window brand).
