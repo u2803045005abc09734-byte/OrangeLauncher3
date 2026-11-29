@@ -121,6 +121,7 @@ impl Component for Capes {
 
         // Painting at a window position
         let paint_at = move |point: CursorPoint, press: bool| {
+            let mut pixels = pixels;
             let area = canvas_area.read().to_f64();
             let fx = (point.x - area.min_x()) / CELL as f64;
             let fy = (point.y - area.min_y()) / CELL as f64;
