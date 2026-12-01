@@ -959,7 +959,10 @@ async fn upload_cape(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<CapeInfo>> {
-    let listed = params.get("private").map(|v| v != "1" && v != "true").unwrap_or(true);
+    let listed = params
+        .get("private")
+        .map(|v| v != "1" && v != "true")
+        .unwrap_or(true);
     let content_type_is_png = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
