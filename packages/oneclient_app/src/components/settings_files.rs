@@ -135,7 +135,7 @@ fn group_name(path: &str) -> String {
     let rest: Vec<&str> = parts.collect();
     let raw = match rest.as_slice() {
         [] => return "Minecraft".to_string(),
-        _ if root == "oneconfig" => return "OneConfig".to_string(),
+        _ if root == "oneconfig" => return "OrangeConfig".to_string(),
         [file] => file
             .split(['.', '-', '_'])
             .find(|part| !part.is_empty())
@@ -461,7 +461,7 @@ mod tests {
         );
         assert_eq!(group_name("config/sodium-options.json"), "Sodium");
         assert_eq!(group_name("config/.hidden"), "Hidden");
-        assert_eq!(group_name("oneconfig/profiles/a.json"), "OneConfig");
+        assert_eq!(group_name("oneconfig/profiles/a.json"), "OrangeConfig");
     }
 
     #[test]

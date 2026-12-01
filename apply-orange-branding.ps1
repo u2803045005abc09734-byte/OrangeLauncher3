@@ -960,3 +960,10 @@ foreach ($check in $checks) {
 
 Write-Host "Orange Client branding and default Orange Pixel theme applied successfully."
 Write-Host "The Microsoft app registration and upstream service endpoints are intentionally retained so sign-in and launcher services keep working."
+
+# Settings: show OrangeConfig instead of OneConfig, and never open the game console automatically.
+Replace-SourceText "packages/oneclient_app/src/components/settings_files.rs" '_ if root == "oneconfig" => return "OneConfig".to_string(),' '_ if root == "oneconfig" => return "OrangeConfig".to_string(),'
+Replace-SourceText "packages/oneclient_core/src/settings/launcher.rs" 'open_game_log_on_launch: true,' 'open_game_log_on_launch: false,'
+Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" 'NAVBAR_SIDE_PADDING_PX: f32 = 40.;' 'NAVBAR_SIDE_PADDING_PX: f32 = 16.;'
+Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" 'NAV_LINK_SPACING_PX: f32 = 36.;' 'NAV_LINK_SPACING_PX: f32 = 28.;'
+Replace-SourceText "packages/oneclient_app/src/components/navbar/app_navbar.rs" 'LOGO_HIDE_NAVBAR_W: f32 = 1100.;' 'LOGO_HIDE_NAVBAR_W: f32 = 1280.;'

@@ -225,9 +225,9 @@ pub async fn download_cape_texture(texture_path: &str) -> Result<Vec<u8>, String
 }
 
 /// Publishes or replaces the current verified Minecraft account's single cape.
-pub async fn publish_cape(token: &str, png: Vec<u8>) -> Result<(), String> {
+pub async fn publish_cape(token: &str, png: Vec<u8>, private: bool) -> Result<(), String> {
     let response = HTTP
-        .put(api_url("/v1/capes/me"))
+        .put(api_url(if private { "/v1/capes/me?private=1" } else { "/v1/capes/me" }))
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, "image/png")
         .body(png)

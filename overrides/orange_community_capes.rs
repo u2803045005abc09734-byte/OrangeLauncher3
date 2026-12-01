@@ -15,6 +15,18 @@ struct CommunityEntry {
     texture: bytes::Bytes,
 }
 
+/// Crops the visible front panel of a cape texture (10x16 units at 64x32 scale) and enlarges it crisply.
+fn front_thumbnail(data: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(data).ok()?.to_rgba8();
+    let s = (img.width() / 64).max(1);
+    let front = image::imageops::crop_imm(&img, s, s, 10 * s, 16 * s).to_image();
+    let k = (10 / s).max(1);
+    let big = image::imageops::resize(&front, front.width() * k, front.height() * k, image::imageops::FilterType::Nearest);
+    let mut out = Vec::new();
+    big.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    Some(out)
+}
+
 #[derive(PartialEq)]
 pub struct CommunityCapes;
 
@@ -40,7 +52,8 @@ impl Component for CommunityCapes {
                             for cape in capes.into_iter().take(24) {
                                 if let Ok(data) = orange_api::download_cape_texture(&cape.texture_url).await {
                                     let path = cache.join(format!("{}.png", cape.minecraft_uuid.simple()));
-                                    if tokio::fs::write(&path, &data).await.is_ok() {
+                                    let thumb = front_thumbnail(&data).unwrap_or_else(|| data.clone());
+                                    if tokio::fs::write(&path, &thumb).await.is_ok() {
                                         found.push(CommunityEntry {
                                             username: cape.username,
                                             updated_at: cape.updated_at,
@@ -102,38 +115,35 @@ impl Component for CommunityCapes {
                     .into_element(),
             });
 
-        let mut list = rect().vertical().width(Size::fill()).spacing(6.);
+        let mut cells: Vec<Element> = Vec::new();
         for (index, cape) in current.iter().enumerate() {
             let is_selected = chosen == Some(index);
-            list = list.child(
+            cells.push(
                 rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .padding(Gaps::new_symmetric(6., 8.))
-                    .spacing(10.)
-                    .cross_align(Alignment::Center)
-                    .corner_radius(rounded(8.))
+                    .width(Size::px(88.))
+                    .height(Size::px(136.))
+                    .padding(6.)
+                    .corner_radius(rounded(10.))
                     .background(colors::component_bg())
                     .border(border_all_color(
-                        1.,
+                        if is_selected { 2. } else { 1. },
                         if is_selected { colors::component_border_hover() } else { colors::component_border() },
                     ))
                     .on_press(move |_| selected.set(Some(index)))
-                    .child(
-                        rect()
-                            .width(Size::px(68.))
-                            .height(Size::px(34.))
-                            .overflow(Overflow::Clip)
-                            .child(LocalImage::new(cape.preview.clone(), 128, false)),
-                    )
-                    .child(
-                        label()
-                            .text(format!("{} · {}", cape.username, cape.updated_at))
-                            .font_size(text_size(11.))
-                            .color(colors::fg_secondary()),
-                    ),
+                    .child(LocalImage::new(cape.preview.clone(), 256, false))
+                    .into_element(),
             );
         }
+        let mut rows = rect().vertical().width(Size::fill()).spacing(12.);
+        let mut it = cells.into_iter().peekable();
+        while it.peek().is_some() {
+            let mut r = rect().horizontal().spacing(12.);
+            for c in it.by_ref().take(5) {
+                r = r.child(c);
+            }
+            rows = rows.child(r);
+        }
+        let list = rows;
 
         let refresh = Button::new()
             .variant(ButtonVariant::Secondary)

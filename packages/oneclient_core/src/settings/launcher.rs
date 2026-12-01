@@ -130,7 +130,7 @@ impl Default for LauncherSettings {
             global_game_settings: GameSettingsProfile::default_global_profile(),
             allow_parallel_running_clusters: true,
             launch_behaviour: LaunchBehaviour::default(),
-            open_game_log_on_launch: true,
+            open_game_log_on_launch: false,
             // Mac apps stay in the Dock when their window closes
             run_in_background: cfg!(target_os = "macos"),
             show_tray_icon: true,

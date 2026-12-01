@@ -134,6 +134,28 @@ fn decode_png(bytes: &[u8]) -> Result<(Pixels, usize), String> {
     Ok((pixels, w / 64))
 }
 
+fn saved_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("OrangeClient").join("saved-capes")
+}
+
+fn list_saved() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(saved_dir())
+        .map(|dir| {
+            dir.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "png"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    files
+}
+
 #[derive(Clone, PartialEq)]
 struct GalleryEntry {
     username: String,
@@ -156,6 +178,10 @@ impl Component for Capes {
         let mut message = use_state(|| None::<String>);
         let mut busy = use_state(|| false);
         let mut gallery = use_state(Vec::<GalleryEntry>::new);
+        let mut yaw = use_state(|| 2.64f32);
+        let mut zoom = use_state(|| 1.0f32);
+        let mut saved = use_state(list_saved);
+        let mut equipped = use_state(|| None::<PathBuf>);
 
         orange_api::use_auto_session(session, message, busy, |_| {});
         let signed_in = session.read().clone();
@@ -291,7 +317,8 @@ impl Component for Capes {
             .border(border_all_color(1., colors::component_border()))
             .child(match preview_id {
                 Some(id) => PlayerModel::new(id.to_string())
-                    .yaw(2.64)
+                    .yaw(*yaw.read())
+                    .zoom(*zoom.read())
                     .cape(cape_bytes)
                     .width(Size::fill())
                     .height(Size::fill())
@@ -444,7 +471,7 @@ impl Component for Capes {
                         busy.set(true);
                         let result = async {
                             let png = encode_png(&data, publish_scale)?;
-                            orange_api::publish_cape(&active.access_token, png).await
+                            orange_api::publish_cape(&active.access_token, png, false).await
                         }
                         .await;
                         match result {
@@ -455,6 +482,65 @@ impl Component for Capes {
                     });
                 })
                 .text("Publish cape")
+        };
+
+        let use_button = {
+            let session = signed_in.clone();
+            let mut message = message;
+            let mut busy = busy;
+            Button::new()
+                .secondary()
+                .size(ButtonSize::Large)
+                .disabled(session.is_none() || *busy.read())
+                .on_press(move |_| {
+                    let Some(active) = session.clone() else { return };
+                    let data = pixels.peek().clone();
+                    let use_scale = *scale.peek();
+                    spawn_global(async move {
+                        busy.set(true);
+                        let result = async {
+                            let png = encode_png(&data, use_scale)?;
+                            orange_api::publish_cape(&active.access_token, png, true).await
+                        }
+                        .await;
+                        match result {
+                            Ok(()) => message.set(Some("Cape is now in use (not published to the community list).".to_string())),
+                            Err(error) => message.set(Some(error.trim_start_matches("AUTH:").trim().to_string())),
+                        }
+                        busy.set(false);
+                    });
+                })
+                .text("Use")
+        };
+
+        let save_button = {
+            let mut message = message;
+            Button::new()
+                .secondary()
+                .size(ButtonSize::Large)
+                .on_press(move |_| {
+                    let data = pixels.peek().clone();
+                    let save_scale = *scale.peek();
+                    match encode_png(&data, save_scale) {
+                        Ok(png) => {
+                            let dir = saved_dir();
+                            let stamp = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            let ok = std::fs::create_dir_all(&dir).is_ok()
+                                && std::fs::write(dir.join(format!("cape-{stamp}.png")), png).is_ok();
+                            if ok {
+                                saved.set(list_saved());
+                                message.set(Some("Cape saved — find it under Saved capes below.".to_string()));
+                            } else {
+                                message.set(Some("Could not save the cape on this computer.".to_string()));
+                            }
+                        }
+                        Err(error) => message.set(Some(error)),
+                    }
+                })
+                .text("Save")
         };
 
         let remove = {
@@ -540,6 +626,63 @@ impl Component for Capes {
             );
         }
 
+        let mut saved_list = rect().horizontal().width(Size::fill()).spacing(12.);
+        for path in saved.read().clone() {
+            let is_on = equipped.read().as_ref() == Some(&path);
+            let equip = {
+                let path = path.clone();
+                let session = signed_in.clone();
+                let mut message = message;
+                Button::new()
+                    .secondary()
+                    .size(ButtonSize::Small)
+                    .disabled(session.is_none())
+                    .on_press(move |_| {
+                        let Some(active) = session.clone() else { return };
+                        let path = path.clone();
+                        spawn_global(async move {
+                            let result = if is_on {
+                                orange_api::delete_cape(&active.access_token).await
+                            } else {
+                                match tokio::fs::read(&path).await {
+                                    Ok(png) => orange_api::publish_cape(&active.access_token, png, true).await,
+                                    Err(_) => Err("Could not read the saved cape.".to_string()),
+                                }
+                            };
+                            match result {
+                                Ok(()) => {
+                                    equipped.set(if is_on { None } else { Some(path) });
+                                    message.set(Some(if is_on { "Cape unequipped.".to_string() } else { "Cape equipped.".to_string() }));
+                                }
+                                Err(error) => message.set(Some(error.trim_start_matches("AUTH:").trim().to_string())),
+                            }
+                        });
+                    })
+                    .text(if is_on { "Unequip" } else { "Equip" })
+            };
+            let delete = {
+                let path = path.clone();
+                Button::new()
+                    .danger()
+                    .size(ButtonSize::Small)
+                    .on_press(move |_| {
+                        let _ = std::fs::remove_file(&path);
+                        saved.set(list_saved());
+                    })
+                    .text("Delete")
+            };
+            saved_list = saved_list.child(
+                rect()
+                    .vertical()
+                    .spacing(6.)
+                    .padding(8.)
+                    .corner_radius(rounded(10.))
+                    .background(colors::component_bg())
+                    .child(rect().width(Size::px(136.)).height(Size::px(68.)).overflow(Overflow::Clip).child(LocalImage::new(path.clone(), 256, false)))
+                    .child(rect().horizontal().spacing(6.).child(equip).child(delete)),
+            );
+        }
+
         let status_text = if signed_in.is_some() {
             "Signed in with your Microsoft account".to_string()
         } else if *busy.read() {
@@ -612,7 +755,40 @@ impl Component for Capes {
                                     .font_size(text_size(11.))
                                     .color(colors::fg_secondary()),
                             )
-                            .child(preview),
+                            .child(preview)
+                            .child(
+                                rect()
+                                    .horizontal()
+                                    .spacing(6.)
+                                    .child(
+                                        Button::new()
+                                            .secondary()
+                                            .size(ButtonSize::Small)
+                                            .on_press(move |_| yaw.set(0.5))
+                                            .text("◀ Front"),
+                                    )
+                                    .child(
+                                        Button::new()
+                                            .secondary()
+                                            .size(ButtonSize::Small)
+                                            .on_press(move |_| yaw.set(2.64))
+                                            .text("Back ▶"),
+                                    )
+                                    .child(
+                                        Button::new()
+                                            .secondary()
+                                            .size(ButtonSize::Small)
+                                            .on_press(move |_| zoom.set((*zoom.peek() + 0.25).min(2.5)))
+                                            .text("Zoom +"),
+                                    )
+                                    .child(
+                                        Button::new()
+                                            .secondary()
+                                            .size(ButtonSize::Small)
+                                            .on_press(move |_| zoom.set((*zoom.peek() - 0.25).max(0.6)))
+                                            .text("Zoom −"),
+                                    ),
+                            ),
                     ),
             )
             .child(
@@ -629,7 +805,7 @@ impl Component for Capes {
                     .child(reset)
                     .child(clear),
             )
-            .child(rect().horizontal().spacing(10.).cross_align(Alignment::Center).child(publish).child(remove));
+            .child(rect().horizontal().spacing(10.).cross_align(Alignment::Center).child(publish).child(use_button).child(save_button).child(remove));
 
         if let Some(text) = message.read().clone() {
             body = body.child(
@@ -651,7 +827,15 @@ impl Component for Capes {
                     .color(colors::fg_primary()),
             )
             .child(refresh)
-            .child(community);
+            .child(community)
+            .child(
+                label()
+                    .text("Saved capes")
+                    .font_size(text_size(14.))
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .color(colors::fg_primary()),
+            )
+            .child(saved_list);
 
         rect()
             .vertical()
