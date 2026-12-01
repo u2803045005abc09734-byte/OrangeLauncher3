@@ -778,14 +778,14 @@ impl Component for Capes {
                                         Button::new()
                                             .secondary()
                                             .size(ButtonSize::Small)
-                                            .on_press(move |_| zoom.set((*zoom.peek() + 0.25).min(2.5)))
+                                            .on_press(move |_| { let next = (*zoom.peek() + 0.25).min(2.5); zoom.set(next); })
                                             .text("Zoom +"),
                                     )
                                     .child(
                                         Button::new()
                                             .secondary()
                                             .size(ButtonSize::Small)
-                                            .on_press(move |_| zoom.set((*zoom.peek() - 0.25).max(0.6)))
+                                            .on_press(move |_| { let next = (*zoom.peek() - 0.25).max(0.6); zoom.set(next); })
                                             .text("Zoom −"),
                                     ),
                             ),
