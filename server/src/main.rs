@@ -955,9 +955,11 @@ async fn get_my_cape(
 async fn upload_cape(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<CapeInfo>> {
+    let listed = params.get("private").map(|v| v != "1" && v != "true").unwrap_or(true);
     let content_type_is_png = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -985,15 +987,17 @@ async fn upload_cape(
 
     // user_id is the primary key, so another upload replaces this player's current cape.
     let updated_at = sqlx::query_scalar::<_, DateTime<Utc>>(
-        "INSERT INTO capes (user_id, texture)
-         VALUES ($1, $2)
+        "INSERT INTO capes (user_id, texture, listed)
+         VALUES ($1, $2, $3)
          ON CONFLICT (user_id) DO UPDATE
             SET texture = EXCLUDED.texture,
+                listed = EXCLUDED.listed,
                 updated_at = now()
          RETURNING updated_at",
     )
     .bind(auth.user_id)
     .bind(body.to_vec())
+    .bind(listed)
     .fetch_one(&state.pool)
     .await?;
 
@@ -1025,7 +1029,7 @@ async fn list_public_capes(State(state): State<AppState>) -> ApiResult<Json<Cape
         "SELECT users.minecraft_uuid, users.username, capes.updated_at
          FROM capes
          JOIN users ON users.id = capes.user_id
-         WHERE users.minecraft_uuid IS NOT NULL
+         WHERE users.minecraft_uuid IS NOT NULL AND capes.listed
          ORDER BY capes.updated_at DESC
          LIMIT 100",
     )
