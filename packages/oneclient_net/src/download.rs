@@ -251,7 +251,7 @@ async fn download_attempt(
             return Err(RequestError::HashMismatch {
                 source_desc: dest.display().to_string(),
                 expected: format!("{} {}", expected.algorithm.name(), expected.hex),
-                actual,
+                actual: format!("{} {}", expected.algorithm.name(), actual),
             });
         }
     } else if let Some(declared) = declared
@@ -328,7 +328,7 @@ async fn download_ranged(
             return Err(RequestError::HashMismatch {
                 source_desc: dest.display().to_string(),
                 expected: format!("{} {}", expected.algorithm.name(), expected.hex),
-                actual,
+                actual: format!("{} {}", expected.algorithm.name(), actual),
             });
         }
 
@@ -554,8 +554,8 @@ pub async fn fetch_verified(
     if normalize_hash(&actual) != normalize_hash(expected_sha1) {
         return Err(RequestError::HashMismatch {
             source_desc: url.to_string(),
-            expected: expected_sha1.to_string(),
-            actual,
+            expected: format!("SHA-1 {}", expected_sha1),
+            actual: format!("SHA-1 {}", actual),
         });
     }
 
