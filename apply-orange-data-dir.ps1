@@ -107,21 +107,18 @@ if ($relocateText.Contains("let chosen_folder = serde_json::from_slice::<serde_j
         $chosenFolderBlock,
         "    // Move the old config folder even when its game data lives elsewhere." + [Environment]::NewLine + [Environment]::NewLine
     )
-    [System.IO.File]::WriteAllText($relocatePath, $relocateText, $utf8)
-$relocateText = $relocateText.Replace(
-    'let Ok(raw) = polyio::read(from.join(paths::SETTINGS_FILE)).await else {',
-    'let Ok(_raw) = polyio::read(from.join(paths::SETTINGS_FILE)).await else {'
-)
-$relocateText = $relocateText.Replace(
-    'async fn rewrite_java_paths(',
-    'pub async fn rewrite_java_paths('
-)
 } elseif (-not $relocateText.Contains("Move the old config folder even when its game data lives elsewhere.")) {
     throw "Legacy config migration verification failed: expected migration guard was not found."
 }
+$relocateText = $relocateText.Replace(
+    "let Ok(raw) = polyio::read(from.join(paths::SETTINGS_FILE)).await else {",
+    "let Ok(_raw) = polyio::read(from.join(paths::SETTINGS_FILE)).await else {"
+)
+$relocateText = $relocateText.Replace("async fn rewrite_java_paths(", "pub async fn rewrite_java_paths(")
 if (-not $relocateText.Contains("pub async fn rewrite_java_paths(")) {
     throw "Could not expose the Java-path migration helper."
 }
+[System.IO.File]::WriteAllText($relocatePath, $relocateText, $utf8)
 # Startup migration: move old OneClient/Downloads data to AppData\OrangeCommunity\OrangeClient\GameData.
 # The separate GameData folder avoids colliding with settings.json, auth.json or launcher logs.
 $mainPath = Get-SourceFile "packages/oneclient_app/src/main.rs"
