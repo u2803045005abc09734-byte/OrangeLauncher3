@@ -85,14 +85,39 @@ Replace-SourceText "packages/oneclient_app/Cargo.toml" 'publisher = "Polyfrost I
 Replace-SourceText "packages/oneclient_app/Cargo.toml" 'publisher = "CleanOrange"' 'publisher = "Orange Community"'
 Replace-SourceText "packages/oneclient_app/Cargo.toml" 'copyright = "© 2026 Polyfrost Inc."' 'copyright = "© 2026 Orange Community"'
 
-# Force public publisher and copyright metadata regardless of intermediate patch values.
-$packageManifestPath = Get-SourceFile "packages/oneclient_app/Cargo.toml"
-$packageManifestText = [System.IO.File]::ReadAllText($packageManifestPath)
-$publisherPattern = '(?m)^publisher\s*=\s*"[^"]*"\s*
+# Normalize package metadata to the public Orange Community identity.
 Replace-SourceText "packages/oneclient_app/Cargo.toml" 'copyright = "© 2026 Polyfrost Inc. and Orange Client contributors"' 'copyright = "© 2026 Orange Community"'
 Replace-SourceText "packages/oneclient_app/Cargo.toml" 'homepage = "https://polyfrost.org/projects/oneclient"' 'homepage = "https://github.com/u2803045005abc09734-byte/OrangeLauncher3"'
 Replace-SourceText "packages/oneclient_app/Cargo.toml" 'long-description = "Next-generation open source Minecraft launcher"' 'long-description = "Orange Client is an open-source Minecraft launcher with Microsoft account sign-in, modpack management and an Orange-themed interface."'
 Replace-SourceText "packages/oneclient_app/Cargo.toml" 'This build of OneClient needs the Microsoft Visual C++ Redistributable' 'This build of Orange Client needs the Microsoft Visual C++ Redistributable'
+
+$packageManifestPath = Get-SourceFile "packages/oneclient_app/Cargo.toml"
+$packageManifestText = [System.IO.File]::ReadAllText($packageManifestPath)
+$publisherPattern = '(?m)^publisher *= *.*$'
+$copyrightPattern = '(?m)^copyright *= *.*$'
+if (-not [regex]::IsMatch($packageManifestText, $publisherPattern)) {
+    throw "Orange installer branding failed: package publisher field is missing."
+}
+if (-not [regex]::IsMatch($packageManifestText, $copyrightPattern)) {
+    throw "Orange installer branding failed: package copyright field is missing."
+}
+$packageManifestText = [regex]::Replace($packageManifestText, $publisherPattern, 'publisher = "Orange Community"')
+$packageManifestText = [regex]::Replace($packageManifestText, $copyrightPattern, 'copyright = "© 2026 Orange Community"')
+[System.IO.File]::WriteAllText($packageManifestPath, $packageManifestText, $utf8)
+
+$windowsResourcePath = Get-SourceFile "packages/oneclient_app/build.rs"
+$windowsResourceText = [System.IO.File]::ReadAllText($windowsResourcePath)
+$companyPattern = 'res[.]set[(]"CompanyName", *".*"[)];'
+$legalCopyrightPattern = 'res[.]set[(]"LegalCopyright", *".*"[)];'
+if (-not [regex]::IsMatch($windowsResourceText, $companyPattern)) {
+    throw "Orange installer branding failed: Windows CompanyName resource is missing."
+}
+if (-not [regex]::IsMatch($windowsResourceText, $legalCopyrightPattern)) {
+    throw "Orange installer branding failed: Windows LegalCopyright resource is missing."
+}
+$windowsResourceText = [regex]::Replace($windowsResourceText, $companyPattern, 'res.set("CompanyName", "Orange Community");')
+$windowsResourceText = [regex]::Replace($windowsResourceText, $legalCopyrightPattern, 'res.set("LegalCopyright", "© 2026 Orange Community");')
+[System.IO.File]::WriteAllText($windowsResourcePath, $windowsResourceText, $utf8)
 
 # Windows executable metadata.
 Replace-SourceText "packages/oneclient_app/build.rs" 'res.set("CompanyName", "Polyfrost Inc.");' 'res.set("CompanyName", "Orange Community");'
