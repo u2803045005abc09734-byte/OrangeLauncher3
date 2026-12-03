@@ -132,10 +132,19 @@ if (-not $protocolText.Contains('pub const SCHEME: &str = "orangeclient";') -or
 
 $ipcPath = Get-SourceFile "packages/oneclient_app/src/ipc.rs"
 $ipcText = [System.IO.File]::ReadAllText($ipcPath)
-$ipcText = $ipcText.Replace("org.polyfrost.OneClient-dev.ipc", "com.orangeclient.launcher-dev.ipc")
-$ipcText = $ipcText.Replace("org.polyfrost.OneClient.ipc", "com.orangeclient.launcher.ipc")
-$ipcText = $ipcText.Replace("org.polyfrost.Orange Client-dev.ipc", "com.orangeclient.launcher-dev.ipc")
-$ipcText = $ipcText.Replace("org.polyfrost.Orange Client.ipc", "com.orangeclient.launcher.ipc")
+$ipcText = [regex]::Replace(
+    $ipcText,
+    'org[.]polyfrost[.][^"\r\n]*?-dev[.]ipc',
+    'com.orangeclient.launcher-dev.ipc'
+)
+$ipcText = [regex]::Replace(
+    $ipcText,
+    'org[.]polyfrost[.][^"\r\n]*?[.]ipc',
+    'com.orangeclient.launcher.ipc'
+)
+$ipcEndpoints = $ipcText -split '\r?\n' | Where-Object { $_ -match 'ENDPOINT|pipe' }
+Write-Host "OrangeClient IPC endpoints:"
+$ipcEndpoints | ForEach-Object { Write-Host $_ }
 if (-not $ipcText.Contains("com.orangeclient.launcher.ipc") -or
     -not $ipcText.Contains("com.orangeclient.launcher-dev.ipc")) {
     throw "OrangeClient Windows IPC endpoint verification failed."
