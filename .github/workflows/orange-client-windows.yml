@@ -14,6 +14,8 @@ on:
       - "apply-orange-branding.ps1"
       - "generate-icon.py"
       - "Cargo.toml"
+      - "packages/oneclient_java/**"
+      - "packages/oneclient_net/**"
       - ".github/workflows/orange-client-windows.yml"
   workflow_dispatch:
 
@@ -61,6 +63,384 @@ jobs:
         working-directory: source
         shell: pwsh
         run: cargo metadata --format-version 1 > $null
+      - name: Verify the Microsoft Java 21 archive checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $metadataUrl = "https://aka.ms/download-jdk/microsoft-jdk-21-windows-x64.zip.sha256sum.txt"
+          $metadata = (Invoke-WebRequest -Uri $metadataUrl -UseBasicParsing).Content
+          $line = ($metadata -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1).Trim()
+          if ($line -notmatch '^([0-9a-fA-F]{64})\s+(.+)
+        working-directory: source
+        run: cargo test --locked -p oneclient_auth
+      - name: Build portable launcher executable
+        working-directory: source
+        env:
+          ORANGE_CLIENT_MICROSOFT_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_MICROSOFT_CLIENT_ID }}
+          ORANGE_CLIENT_DISCORD_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_DISCORD_CLIENT_ID }}
+          ORANGE_CLIENT_CURSEFORGE_API_KEY: ${{ secrets.ORANGE_CLIENT_CURSEFORGE_API_KEY }}
+          ORANGE_CLIENT_SENTRY_DSN: ${{ secrets.ORANGE_CLIENT_SENTRY_DSN }}
+          ORANGE_CLIENT_CHANGELOG_URL: ${{ secrets.ORANGE_CLIENT_CHANGELOG_URL }}
+        run: cargo build --locked --release -p oneclient_app --bin orange-client
+      - name: Check whether SignPath is configured
+        id: signing
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID)) {
+            "enabled=false" >> $env:GITHUB_OUTPUT
+            Write-Warning "SignPath is not configured. This run will produce UNSIGNED files."
+          } else {
+            "enabled=true" >> $env:GITHUB_OUTPUT
+            Write-Host "SignPath credentials detected. Release files will be submitted for signing."
+          }
+      - name: Upload unsigned application binary for signing
+        id: upload-unsigned-binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: orange-client-binary-unsigned
+          path: source/target/release/orange-client.exe
+          if-no-files-found: error
+          retention-days: 3
+      - name: Sign Orange Client application binary with SignPath
+        if: steps.signing.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: orange-client
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: orange-client-binary
+          github-artifact-id: ${{ steps.upload-unsigned-binary.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-bin
+      - name: Replace binary with signed version
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = "signed-bin/orange-client.exe"
+          if (-not (Test-Path -LiteralPath $signed)) { throw "SignPath did not return orange-client.exe." }
+          Copy-Item -LiteralPath $signed -Destination "source/target/release/orange-client.exe" -Force
+          $signature = Get-AuthenticodeSignature "source/target/release/orange-client.exe"
+          if ($signature.Status -ne "Valid") { throw "Signed app binary has an invalid Authenticode signature: $($signature.Status)" }
+          Write-Host "Signed binary verified. Signer: $($signature.SignerCertificate.Subject)"
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+      - name: Create Windows setup installer
+        working-directory: source
+        env:
+          ORANGE_CLIENT_MICROSOFT_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_MICROSOFT_CLIENT_ID }}
+          ORANGE_CLIENT_DISCORD_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_DISCORD_CLIENT_ID }}
+          ORANGE_CLIENT_CURSEFORGE_API_KEY: ${{ secrets.ORANGE_CLIENT_CURSEFORGE_API_KEY }}
+          ORANGE_CLIENT_SENTRY_DSN: ${{ secrets.ORANGE_CLIENT_SENTRY_DSN }}
+          ORANGE_CLIENT_CHANGELOG_URL: ${{ secrets.ORANGE_CLIENT_CHANGELOG_URL }}
+        run: cargo packager --release -p oneclient_app --formats nsis
+      - name: Find generated installer
+        id: installer
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "source/target/release/*-setup.exe" -File)
+          if ($files.Count -ne 1) { throw "Expected exactly one setup installer; found $($files.Count)." }
+          "path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+          "name=$($files[0].Name)" >> $env:GITHUB_OUTPUT
+      - name: Upload unsigned installer for signing
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: orange-client-installer-unsigned
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+          retention-days: 3
+      - name: Sign Orange Client installer with SignPath
+        if: steps.signing.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: orange-client
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: orange-client-installer
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-installer
+      - name: Replace installer with signed version
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = Join-Path "signed-installer" "${{ steps.installer.outputs.name }}"
+          if (-not (Test-Path -LiteralPath $signed)) { throw "SignPath did not return the signed setup installer." }
+          Copy-Item -LiteralPath $signed -Destination "source/target/release/${{ steps.installer.outputs.name }}" -Force
+          $signature = Get-AuthenticodeSignature "source/target/release/${{ steps.installer.outputs.name }}"
+          if ($signature.Status -ne "Valid") { throw "Signed installer has an invalid Authenticode signature: $($signature.Status)" }
+          Write-Host "Signed installer verified. Signer: $($signature.SignerCertificate.Subject)"
+      - name: Scan final release files with Microsoft Defender
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(Get-Item "source/target/release/orange-client.exe"; Get-ChildItem "source/target/release/*-setup.exe" -File)
+          if ($files.Count -lt 2) { throw "The portable app or setup installer is missing." }
+          if (-not (Get-Command Start-MpScan -ErrorAction SilentlyContinue)) { throw "Microsoft Defender scan cmdlet is unavailable." }
+
+          $scanStart = Get-Date
+          $scanTokens = @($files | ForEach-Object { $_.FullName; $_.Name })
+          foreach ($file in $files) {
+            Write-Host "Scanning $($file.FullName)..."
+            Start-MpScan -ScanType CustomScan -ScanPath $file.FullName
+          }
+
+          $detections = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object {
+            if ($_.InitialDetectionTime -lt $scanStart) { return $false }
+            $resourceText = $_.Resources -join " "
+            foreach ($token in $scanTokens) {
+              if (-not [string]::IsNullOrWhiteSpace($token) -and
+                  $resourceText.IndexOf($token, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                return $true
+              }
+            }
+            return $false
+          })
+          if ($detections.Count -gt 0) {
+            $detections | Format-List ThreatID,DetectionID,InitialDetectionTime,Resources | Out-String | Write-Host
+            throw "Microsoft Defender detected a threat in one of the final release files. Nothing will be published."
+          }
+          Write-Host "No new Microsoft Defender detections for final release files."
+      - name: Generate SHA-256 checksums and signing status
+        shell: pwsh
+        run: |
+          $files = @(Get-Item "source/target/release/orange-client.exe"; Get-ChildItem "source/target/release/*-setup.exe" -File)
+          $lines = foreach ($file in $files) {
+            $hash = Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256
+            "$($hash.Hash)  $($file.Name)"
+          }
+          $lines | Set-Content -LiteralPath "SHA256SUMS.txt" -Encoding ascii
+          if ("${{ steps.signing.outputs.enabled }}" -eq "true") {
+            "Authenticode: signed and signature-verified" | Set-Content "SIGNING_STATUS.txt"
+          } else {
+            "Authenticode: UNSIGNED - configure SignPath before distributing" | Set-Content "SIGNING_STATUS.txt"
+          }
+      - name: Upload final portable executable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.signing.outputs.enabled == 'true' && 'Orange-Client-Windows-x64-Portable' || 'Orange-Client-Windows-x64-Portable-UNSIGNED' }}
+          path: source/target/release/orange-client.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload final Windows installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.signing.outputs.enabled == 'true' && 'Orange-Client-Windows-x64-Setup' || 'Orange-Client-Windows-x64-Setup-UNSIGNED' }}
+          path: source/target/release/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload SHA-256 checksums and signing status
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Orange-Client-Windows-x64-Verification
+          path: |
+            SHA256SUMS.txt
+            SIGNING_STATUS.txt
+          if-no-files-found: error
+          retention-days: 14
+) {
+            throw "Microsoft did not return a valid SHA-256 checksum line: $line"
+          }
+          $expected = $Matches[1].ToLowerInvariant()
+          $filename = $Matches[2].Trim()
+          if ($filename -notmatch '^microsoft-jdk-21\.[0-9]+(?:\.[0-9]+)*(?:-[0-9]+)?-windows-x64\.zip
+        working-directory: source
+        run: cargo test --locked -p oneclient_auth
+      - name: Build portable launcher executable
+        working-directory: source
+        env:
+          ORANGE_CLIENT_MICROSOFT_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_MICROSOFT_CLIENT_ID }}
+          ORANGE_CLIENT_DISCORD_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_DISCORD_CLIENT_ID }}
+          ORANGE_CLIENT_CURSEFORGE_API_KEY: ${{ secrets.ORANGE_CLIENT_CURSEFORGE_API_KEY }}
+          ORANGE_CLIENT_SENTRY_DSN: ${{ secrets.ORANGE_CLIENT_SENTRY_DSN }}
+          ORANGE_CLIENT_CHANGELOG_URL: ${{ secrets.ORANGE_CLIENT_CHANGELOG_URL }}
+        run: cargo build --locked --release -p oneclient_app --bin orange-client
+      - name: Check whether SignPath is configured
+        id: signing
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID)) {
+            "enabled=false" >> $env:GITHUB_OUTPUT
+            Write-Warning "SignPath is not configured. This run will produce UNSIGNED files."
+          } else {
+            "enabled=true" >> $env:GITHUB_OUTPUT
+            Write-Host "SignPath credentials detected. Release files will be submitted for signing."
+          }
+      - name: Upload unsigned application binary for signing
+        id: upload-unsigned-binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: orange-client-binary-unsigned
+          path: source/target/release/orange-client.exe
+          if-no-files-found: error
+          retention-days: 3
+      - name: Sign Orange Client application binary with SignPath
+        if: steps.signing.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: orange-client
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: orange-client-binary
+          github-artifact-id: ${{ steps.upload-unsigned-binary.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-bin
+      - name: Replace binary with signed version
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = "signed-bin/orange-client.exe"
+          if (-not (Test-Path -LiteralPath $signed)) { throw "SignPath did not return orange-client.exe." }
+          Copy-Item -LiteralPath $signed -Destination "source/target/release/orange-client.exe" -Force
+          $signature = Get-AuthenticodeSignature "source/target/release/orange-client.exe"
+          if ($signature.Status -ne "Valid") { throw "Signed app binary has an invalid Authenticode signature: $($signature.Status)" }
+          Write-Host "Signed binary verified. Signer: $($signature.SignerCertificate.Subject)"
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+      - name: Create Windows setup installer
+        working-directory: source
+        env:
+          ORANGE_CLIENT_MICROSOFT_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_MICROSOFT_CLIENT_ID }}
+          ORANGE_CLIENT_DISCORD_CLIENT_ID: ${{ secrets.ORANGE_CLIENT_DISCORD_CLIENT_ID }}
+          ORANGE_CLIENT_CURSEFORGE_API_KEY: ${{ secrets.ORANGE_CLIENT_CURSEFORGE_API_KEY }}
+          ORANGE_CLIENT_SENTRY_DSN: ${{ secrets.ORANGE_CLIENT_SENTRY_DSN }}
+          ORANGE_CLIENT_CHANGELOG_URL: ${{ secrets.ORANGE_CLIENT_CHANGELOG_URL }}
+        run: cargo packager --release -p oneclient_app --formats nsis
+      - name: Find generated installer
+        id: installer
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "source/target/release/*-setup.exe" -File)
+          if ($files.Count -ne 1) { throw "Expected exactly one setup installer; found $($files.Count)." }
+          "path=$($files[0].FullName)" >> $env:GITHUB_OUTPUT
+          "name=$($files[0].Name)" >> $env:GITHUB_OUTPUT
+      - name: Upload unsigned installer for signing
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: orange-client-installer-unsigned
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+          retention-days: 3
+      - name: Sign Orange Client installer with SignPath
+        if: steps.signing.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: orange-client
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: orange-client-installer
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-installer
+      - name: Replace installer with signed version
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = Join-Path "signed-installer" "${{ steps.installer.outputs.name }}"
+          if (-not (Test-Path -LiteralPath $signed)) { throw "SignPath did not return the signed setup installer." }
+          Copy-Item -LiteralPath $signed -Destination "source/target/release/${{ steps.installer.outputs.name }}" -Force
+          $signature = Get-AuthenticodeSignature "source/target/release/${{ steps.installer.outputs.name }}"
+          if ($signature.Status -ne "Valid") { throw "Signed installer has an invalid Authenticode signature: $($signature.Status)" }
+          Write-Host "Signed installer verified. Signer: $($signature.SignerCertificate.Subject)"
+      - name: Scan final release files with Microsoft Defender
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(Get-Item "source/target/release/orange-client.exe"; Get-ChildItem "source/target/release/*-setup.exe" -File)
+          if ($files.Count -lt 2) { throw "The portable app or setup installer is missing." }
+          if (-not (Get-Command Start-MpScan -ErrorAction SilentlyContinue)) { throw "Microsoft Defender scan cmdlet is unavailable." }
+
+          $scanStart = Get-Date
+          $scanTokens = @($files | ForEach-Object { $_.FullName; $_.Name })
+          foreach ($file in $files) {
+            Write-Host "Scanning $($file.FullName)..."
+            Start-MpScan -ScanType CustomScan -ScanPath $file.FullName
+          }
+
+          $detections = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Where-Object {
+            if ($_.InitialDetectionTime -lt $scanStart) { return $false }
+            $resourceText = $_.Resources -join " "
+            foreach ($token in $scanTokens) {
+              if (-not [string]::IsNullOrWhiteSpace($token) -and
+                  $resourceText.IndexOf($token, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                return $true
+              }
+            }
+            return $false
+          })
+          if ($detections.Count -gt 0) {
+            $detections | Format-List ThreatID,DetectionID,InitialDetectionTime,Resources | Out-String | Write-Host
+            throw "Microsoft Defender detected a threat in one of the final release files. Nothing will be published."
+          }
+          Write-Host "No new Microsoft Defender detections for final release files."
+      - name: Generate SHA-256 checksums and signing status
+        shell: pwsh
+        run: |
+          $files = @(Get-Item "source/target/release/orange-client.exe"; Get-ChildItem "source/target/release/*-setup.exe" -File)
+          $lines = foreach ($file in $files) {
+            $hash = Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256
+            "$($hash.Hash)  $($file.Name)"
+          }
+          $lines | Set-Content -LiteralPath "SHA256SUMS.txt" -Encoding ascii
+          if ("${{ steps.signing.outputs.enabled }}" -eq "true") {
+            "Authenticode: signed and signature-verified" | Set-Content "SIGNING_STATUS.txt"
+          } else {
+            "Authenticode: UNSIGNED - configure SignPath before distributing" | Set-Content "SIGNING_STATUS.txt"
+          }
+      - name: Upload final portable executable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.signing.outputs.enabled == 'true' && 'Orange-Client-Windows-x64-Portable' || 'Orange-Client-Windows-x64-Portable-UNSIGNED' }}
+          path: source/target/release/orange-client.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload final Windows installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.signing.outputs.enabled == 'true' && 'Orange-Client-Windows-x64-Setup' || 'Orange-Client-Windows-x64-Setup-UNSIGNED' }}
+          path: source/target/release/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload SHA-256 checksums and signing status
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Orange-Client-Windows-x64-Verification
+          path: |
+            SHA256SUMS.txt
+            SIGNING_STATUS.txt
+          if-no-files-found: error
+          retention-days: 14
+) {
+            throw "Microsoft returned an unexpected Java 21 archive name: $filename"
+          }
+          $archive = Join-Path $env:RUNNER_TEMP $filename
+          $downloadUrl = "https://aka.ms/download-jdk/$filename"
+          Invoke-WebRequest -Uri $downloadUrl -OutFile $archive -UseBasicParsing
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "Microsoft JDK checksum mismatch for $filename (expected $expected, received $actual)"
+          }
+          Write-Host "Verified Microsoft Java 21 archive: $filename"
+
       - name: Test Windows account-data protection
         working-directory: source
         run: cargo test --locked -p oneclient_auth
