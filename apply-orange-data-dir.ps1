@@ -108,8 +108,19 @@ if ($relocateText.Contains("let chosen_folder = serde_json::from_slice::<serde_j
         "    // Move the old config folder even when its game data lives elsewhere." + [Environment]::NewLine + [Environment]::NewLine
     )
     [System.IO.File]::WriteAllText($relocatePath, $relocateText, $utf8)
+$relocateText = $relocateText.Replace(
+    'let Ok(raw) = polyio::read(from.join(paths::SETTINGS_FILE)).await else {',
+    'let Ok(_raw) = polyio::read(from.join(paths::SETTINGS_FILE)).await else {'
+)
+$relocateText = $relocateText.Replace(
+    'async fn rewrite_java_paths(',
+    'pub async fn rewrite_java_paths('
+)
 } elseif (-not $relocateText.Contains("Move the old config folder even when its game data lives elsewhere.")) {
     throw "Legacy config migration verification failed: expected migration guard was not found."
+}
+if (-not $relocateText.Contains("pub async fn rewrite_java_paths(")) {
+    throw "Could not expose the Java-path migration helper."
 }
 # Startup migration: move old OneClient/Downloads data to AppData\OrangeCommunity\OrangeClient\GameData.
 # The separate GameData folder avoids colliding with settings.json, auth.json or launcher logs.
@@ -163,6 +174,18 @@ $newLoad = @'
                                         to = %destination.display(),
                                         "moved the previous game data into the OrangeClient AppData folder"
                                     );
+                                    let database = destination.join(oneclient_common::paths::DATABASE_FILE);
+                                    if database.is_file() {
+                                        if let Err(err) = rt.block_on(
+                                            oneclient_core::relocate::rewrite_java_paths(
+                                                &database,
+                                                &old_dir,
+                                                &destination
+                                            )
+                                        ) {
+                                            tracing::warn!("could not repoint stored Java runtime paths after moving data: {err}");
+                                        }
+                                    }
                                     settings.data_dir = Some(destination);
                                 }
                                 Err(err) => tracing::warn!(
@@ -226,6 +249,9 @@ $mainText = [System.IO.File]::ReadAllText($mainPath)
 $relocateText = [System.IO.File]::ReadAllText($relocatePath)
 if (-not $relocateText.Contains("Move the old config folder even when its game data lives elsewhere.")) {
     throw "OrangeClient config-folder migration verification failed."
+}
+if (-not $relocateText.Contains("pub async fn rewrite_java_paths(")) {
+    throw "OrangeClient Java path migration verification failed."
 }
 if (-not $mainText.Contains("Move legacy data out of Downloads and separate it from the old OneClient directory.")) {
     throw "OrangeClient startup data migration verification failed."
