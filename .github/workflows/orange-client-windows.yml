@@ -12,6 +12,7 @@ on:
       - ".signpath/**"
       - "prepare-source.ps1"
       - "apply-orange-branding.ps1"
+      - "apply-orange-data-dir.ps1"
       - "generate-icon.py"
       - "Cargo.toml"
       - "packages/oneclient_java/**"
