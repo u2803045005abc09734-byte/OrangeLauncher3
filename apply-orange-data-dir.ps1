@@ -119,6 +119,31 @@ if (-not $relocateText.Contains("pub async fn rewrite_java_paths(")) {
     throw "Could not expose the Java-path migration helper."
 }
 [System.IO.File]::WriteAllText($relocatePath, $relocateText, $utf8)
+# Give OrangeClient its own deep links and single-instance endpoint so OneClient can run beside it.
+$protocolPath = Get-SourceFile "packages/oneclient_app/src/protocol/mod.rs"
+$protocolText = [System.IO.File]::ReadAllText($protocolPath)
+$protocolText = $protocolText.Replace('"oneclient-dev"', '"orangeclient-dev"')
+$protocolText = $protocolText.Replace('"oneclient"', '"orangeclient"')
+if (-not $protocolText.Contains('pub const SCHEME: &str = "orangeclient";') -or
+    -not $protocolText.Contains('pub const SCHEME: &str = "orangeclient-dev";')) {
+    throw "OrangeClient URL scheme verification failed."
+}
+[System.IO.File]::WriteAllText($protocolPath, $protocolText, $utf8)
+
+$ipcPath = Get-SourceFile "packages/oneclient_app/src/ipc.rs"
+$ipcText = [System.IO.File]::ReadAllText($ipcPath)
+$ipcText = $ipcText.Replace("org.polyfrost.OneClient-dev.ipc", "com.orangeclient.launcher-dev.ipc")
+$ipcText = $ipcText.Replace("org.polyfrost.OneClient.ipc", "com.orangeclient.launcher.ipc")
+if (-not $ipcText.Contains("com.orangeclient.launcher.ipc") -or
+    -not $ipcText.Contains("com.orangeclient.launcher-dev.ipc")) {
+    throw "OrangeClient Windows IPC endpoint verification failed."
+}
+[System.IO.File]::WriteAllText($ipcPath, $ipcText, $utf8)
+
+$linuxProtocolPath = Get-SourceFile "packages/oneclient_app/src/protocol/linux.rs"
+$linuxProtocolText = [System.IO.File]::ReadAllText($linuxProtocolPath)
+$linuxProtocolText = $linuxProtocolText.Replace('const ICON: &str = "oneclient_app";', 'const ICON: &str = "orange-client";')
+[System.IO.File]::WriteAllText($linuxProtocolPath, $linuxProtocolText, $utf8)
 # Startup migration: move old OneClient/Downloads data to AppData\OrangeCommunity\OrangeClient\GameData.
 # The separate GameData folder avoids colliding with settings.json, auth.json or launcher logs.
 $mainPath = Get-SourceFile "packages/oneclient_app/src/main.rs"
@@ -249,6 +274,13 @@ if (-not $relocateText.Contains("Move the old config folder even when its game d
 }
 if (-not $relocateText.Contains("pub async fn rewrite_java_paths(")) {
     throw "OrangeClient Java path migration verification failed."
+}
+
+$protocolText = [System.IO.File]::ReadAllText($protocolPath)
+$ipcText = [System.IO.File]::ReadAllText($ipcPath)
+if (-not $protocolText.Contains('pub const SCHEME: &str = "orangeclient";') -or
+    -not $ipcText.Contains("com.orangeclient.launcher.ipc")) {
+    throw "OrangeClient process/protocol isolation verification failed."
 }
 if (-not $mainText.Contains("Move legacy data out of Downloads and separate it from the old OneClient directory.")) {
     throw "OrangeClient startup data migration verification failed."
