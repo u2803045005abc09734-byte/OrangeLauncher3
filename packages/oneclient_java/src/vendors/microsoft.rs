@@ -69,15 +69,40 @@ impl JavaRuntimeProvider for MicrosoftRuntimeProvider {
     }
 }
 
-/// The checksum file names the build it belongs to so one request resolves the
-/// exact version, the filename and the hash the major-only link would download
+/// Microsoft Learn exposes the exact archive and its adjacent .sha256sum.txt link.
+/// The unversioned checksum vanity URL does not always resolve to the respun release.
+const MICROSOFT_DOWNLOAD_PAGE: &str = "https://learn.microsoft.com/en-us/java/openjdk/download";
+
 #[tracing::instrument(level = "debug", skip(net))]
 async fn resolve_package(
     major: u32,
     arch: &str,
     net: &RequestClient,
 ) -> JavaResult<Option<JavaPackage>> {
-    let url = checksum_url(major, arch)?;
+    let page_url = Url::parse(MICROSOFT_DOWNLOAD_PAGE)?;
+    let page_response = net.send(Request::new(Method::GET, page_url)).await?;
+    if !page_response.status().is_success() {
+        tracing::debug!(
+            major,
+            status = page_response.status().as_u16(),
+            "Microsoft Java download page is unavailable; skipping the major"
+        );
+        return Ok(None);
+    }
+    let page = page_response
+        .text()
+        .await
+        .map_err(oneclient_net::RequestError::from)?;
+
+    let Some(url) = checksum_url_from_page(&page, major, arch) else {
+        tracing::debug!(
+            major,
+            arch,
+            "Microsoft Learn did not publish a matching archive checksum link; skipping the major"
+        );
+        return Ok(None);
+    };
+
     let response = net.send(Request::new(Method::GET, url)).await?;
     let status = response.status();
     let body = response
@@ -97,10 +122,21 @@ async fn resolve_package(
     let Some(build) = parse_checksum_file(&body, major) else {
         tracing::debug!(
             major,
-            "Microsoft published no build under this link; skipping the major"
+            "Microsoft returned a non-checksum response for the selected archive; skipping the major"
         );
         return Ok(None);
     };
+
+    // Do not install a checksum for a different OS, architecture or archive kind.
+    let expected_suffix = format!("-{MICROSOFT_OS}-{arch}.{}", MICROSOFT_EXT.0);
+    if !build.filename.ends_with(&expected_suffix) {
+        tracing::warn!(
+            major,
+            filename = %build.filename,
+            "Microsoft checksum filename does not match the host; skipping the major"
+        );
+        return Ok(None);
+    }
 
     Ok(Some(
         JavaPackage {
@@ -122,8 +158,35 @@ struct MicrosoftBuild {
     checksum: Checksum,
 }
 
-/// `aka.ms` answers a link it does not know with a 200 and a search page
-/// rather than a 404 so only the body can say whether a build exists
+/// Finds the exact official checksum link in Microsoft's published download table.
+/// The matching link includes the current patch-respin suffix (for example -1).
+fn checksum_url_from_page(html: &str, major: u32, arch: &str) -> Option<Url> {
+    let prefix = format!("https://aka.ms/download-jdk/microsoft-jdk-{major}.");
+    let suffix = format!(
+        "-{MICROSOFT_OS}-{arch}.{}.sha256sum.txt",
+        MICROSOFT_EXT.0
+    );
+    let mut remaining = html;
+
+    while let Some(index) = remaining.find(&prefix) {
+        let candidate = &remaining[index..];
+        let end = candidate
+            .find('"')
+            .or_else(|| candidate.find('\''))
+            .or_else(|| candidate.find('<'))?;
+        let link = &candidate[..end];
+
+        if link.ends_with(&suffix) {
+            return Url::parse(link).ok();
+        }
+
+        remaining = &candidate[end..];
+    }
+
+    None
+}
+
+/// Microsoft checksum files contain a SHA-256 digest followed by the exact archive name.
 fn parse_checksum_file(body: &str, major: u32) -> Option<MicrosoftBuild> {
     let line = body.lines().next()?.trim();
     let (hex, filename) = line.split_once(char::is_whitespace)?;
@@ -134,14 +197,11 @@ fn parse_checksum_file(body: &str, major: u32) -> Option<MicrosoftBuild> {
     }
 
     let java_version = version_from_filename(filename)?;
-
-    // A link that quietly moved to another major would otherwise install the
-    // wrong runtime under the requested one's name
     if java_version.first() != Some(&major) {
         tracing::warn!(
             major,
             filename,
-            "Microsoft's major link resolved to a different major; skipping it"
+            "Microsoft's checksum link resolved to a different major; skipping it"
         );
         return None;
     }
@@ -153,30 +213,19 @@ fn parse_checksum_file(body: &str, major: u32) -> Option<MicrosoftBuild> {
     })
 }
 
-/// Splitting the whole filename the way the other vendors split their version
-/// strings would fold the `64` of `x64` into the version
+/// Splitting at the first hyphen keeps the architecture out of the version.
+/// A respin suffix after the version, such as -1, is intentionally ignored.
 fn version_from_filename(filename: &str) -> Option<Vec<u32>> {
     let (version, _) = filename.strip_prefix("microsoft-jdk-")?.split_once('-')?;
-
     let parts: Vec<u32> = version
         .split('.')
         .map(str::parse)
         .collect::<Result<_, _>>()
         .ok()?;
-
     (!parts.is_empty()).then_some(parts)
 }
 
-/// Microsoft never published a JRE so every link is a kit by construction
-fn checksum_url(major: u32, arch: &str) -> JavaResult<Url> {
-    Ok(Url::parse(&format!(
-        "https://aka.ms/download-jdk/microsoft-jdk-{major}-{MICROSOFT_OS}-{arch}.{}.sha256sum.txt",
-        MICROSOFT_EXT.0
-    ))?)
-}
-
-/// Prefer the versioned link the checksum names over the major-only one it was
-/// read through so the download cannot drift onto a newer build mid-release
+/// Use the exact versioned URL named by the checksum file to avoid release drift.
 fn download_url(filename: &str) -> String {
     format!("https://aka.ms/download-jdk/{filename}")
 }
@@ -218,11 +267,26 @@ mod tests {
     const LINE: &str = "bf27a5d6298c736af8daf5b8c883098e83291446e5766118d8a5ea6a2617195d  microsoft-jdk-21.0.12-windows-x64.zip";
 
     #[test]
-    fn only_kits_are_ever_requested() {
-        let url = checksum_url(21, "x64").expect("a valid url");
+    fn official_page_resolves_the_exact_respin_checksum_link() {
+        let filename = format!(
+            "microsoft-jdk-21.0.13.1-1-{MICROSOFT_OS}-x64.{}",
+            MICROSOFT_EXT.0
+        );
+        let checksum_link = format!(
+            "https://aka.ms/download-jdk/{filename}.sha256sum.txt"
+        );
+        let html = format!("<a href=\"{checksum_link}\">sha256</a>");
+        let resolved = checksum_url_from_page(&html, 21, "x64").expect("a matching link");
 
-        assert!(url.as_str().contains("microsoft-jdk-21-"));
-        assert!(!url.as_str().contains("jre"));
+        assert_eq!(resolved.as_str(), checksum_link);
+        assert!(resolved.as_str().contains("21.0.13.1-1"));
+    }
+
+    #[test]
+    fn official_page_does_not_match_another_major_arch_or_archive_kind() {
+        let html = r#"<a href="https://aka.ms/download-jdk/microsoft-jdk-17.0.21-1-windows-x64.zip.sha256sum.txt">sha256</a>"#;
+        assert!(checksum_url_from_page(html, 21, "x64").is_none());
+        assert!(checksum_url_from_page(html, 17, "aarch64").is_none());
     }
 
     #[test]
