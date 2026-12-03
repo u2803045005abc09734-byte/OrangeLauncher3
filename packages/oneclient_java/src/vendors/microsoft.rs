@@ -236,6 +236,20 @@ mod tests {
     }
 
     #[test]
+    fn a_microsoft_respin_keeps_its_exact_archive_name_and_sha256() {
+        let line = "bf27a5d6298c736af8daf5b8c883098e83291446e5766118d8a5ea6a2617195d  microsoft-jdk-21.0.13.1-1-windows-x64.zip";
+        let build = parse_checksum_file(line, 21).expect("a respun build");
+
+        assert_eq!(
+            build.filename,
+            "microsoft-jdk-21.0.13.1-1-windows-x64.zip"
+        );
+        assert_eq!(build.java_version, vec![21, 0, 13, 1]);
+        assert_eq!(build.checksum.algorithm, polyio::ChecksumAlgorithm::Sha256);
+        assert!(build.checksum.is_well_formed());
+    }
+
+    #[test]
     fn the_search_page_a_dead_link_redirects_to_is_not_a_build() {
         assert!(parse_checksum_file("<!doctype html><html lang=\"en\">", 21).is_none());
         assert!(parse_checksum_file("", 21).is_none());
