@@ -151,6 +151,16 @@ $newLoad = @'
                     } else if preferred.is_dir() {
                         // Recover if a previous run moved the data but could not save settings.
                         settings.data_dir = Some(preferred);
+                    } else {
+                        // The old folder may already have been deleted. Create a fresh
+                        // OrangeClient-owned data folder instead of recreating Downloads\OneClient.
+                        match std::fs::create_dir_all(&destination) {
+                            Ok(()) => settings.data_dir = Some(destination),
+                            Err(err) => tracing::warn!(
+                                path = %destination.display(),
+                                "could not create the OrangeClient data folder: {err}"
+                            ),
+                        }
                     }
                 }
                 Err(err) => tracing::warn!(
