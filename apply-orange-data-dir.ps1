@@ -87,6 +87,30 @@ if (-not $dataDirText.Contains("Orange Client stores its files in its own AppDat
 }
 [System.IO.File]::WriteAllText($dataDirPath, $dataDirText, $utf8)
 
+# The old app config must move even when game data lives in a separate Downloads folder.
+# Otherwise OrangeClient would still read settings.json and auth.json from the old Polyfrost folder.
+$relocatePath = Get-SourceFile "packages/oneclient_core/src/relocate.rs"
+$relocateText = [System.IO.File]::ReadAllText($relocatePath)
+$chosenFolderBlock = @'
+    let chosen_folder = serde_json::from_slice::<serde_json::Value>(&raw)
+        .map_or(true, |settings| !settings["data_dir"].is_null());
+    if chosen_folder {
+        return Ok(None);
+    }
+
+'@
+if ($relocateText.Contains("let chosen_folder = serde_json::from_slice::<serde_json::Value>(&raw)")) {
+    if (-not $relocateText.Contains($chosenFolderBlock)) {
+        throw "Could not remove the legacy config migration guard safely."
+    }
+    $relocateText = $relocateText.Replace(
+        $chosenFolderBlock,
+        "    // Move the old config folder even when its game data lives elsewhere." + [Environment]::NewLine + [Environment]::NewLine
+    )
+    [System.IO.File]::WriteAllText($relocatePath, $relocateText, $utf8)
+} elseif (-not $relocateText.Contains("Move the old config folder even when its game data lives elsewhere.")) {
+    throw "Legacy config migration verification failed: expected migration guard was not found."
+}
 # Startup migration: move old OneClient/Downloads data to AppData\OrangeCommunity\OrangeClient\GameData.
 # The separate GameData folder avoids colliding with settings.json, auth.json or launcher logs.
 $mainPath = Get-SourceFile "packages/oneclient_app/src/main.rs"
@@ -199,6 +223,10 @@ if (-not $dataDirText.Contains('pub const FOLDER_NAME: &str = "OrangeClient";') 
     throw "OrangeClient custom data-folder verification failed."
 }
 $mainText = [System.IO.File]::ReadAllText($mainPath)
+$relocateText = [System.IO.File]::ReadAllText($relocatePath)
+if (-not $relocateText.Contains("Move the old config folder even when its game data lives elsewhere.")) {
+    throw "OrangeClient config-folder migration verification failed."
+}
 if (-not $mainText.Contains("Move legacy data out of Downloads and separate it from the old OneClient directory.")) {
     throw "OrangeClient startup data migration verification failed."
 }
