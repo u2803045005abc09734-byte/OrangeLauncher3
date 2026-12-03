@@ -15,106 +15,178 @@ function Replace-Required([string]$relativePath, [string]$oldText, [string]$newT
     $path = Get-SourceFile $relativePath
     $current = [System.IO.File]::ReadAllText($path)
     if ($current.Contains($newText)) {
-        Write-Host "Orange data-folder branding: already applied to $relativePath."
+        Write-Host "OrangeClient storage branding: already applied to $relativePath."
         return
     }
     if (-not $current.Contains($oldText)) {
-        throw "Could not apply Orange data-folder branding to $relativePath; expected source text was not found."
+        throw "Could not apply OrangeClient storage branding to $relativePath; expected source text was not found."
     }
     $current = $current.Replace($oldText, $newText)
     [System.IO.File]::WriteAllText($path, $current, $utf8)
-    Write-Host "Orange data-folder branding: updated $relativePath."
+    Write-Host "OrangeClient storage branding: updated $relativePath."
 }
 
-# A user-selected parent folder must create OrangeClient, never OneClient.
-Replace-Required "packages/oneclient_core/src/settings/data_dir.rs" 'pub const FOLDER_NAME: &str = "OneClient";' 'pub const FOLDER_NAME: &str = "OrangeClient";'
-Replace-Required "packages/oneclient_core/src/settings/data_dir.rs" "Couldn't work out where OneClient keeps its settings:" "Couldn't work out where Orange Client keeps its settings:"
+# The normal Windows location is %APPDATA%\OrangeCommunity\OrangeClient.
+# It is intentionally outside Downloads and independent from the old Polyfrost folder.
+$pathsPath = Get-SourceFile "packages/oneclient_common/src/paths.rs"
+$pathsText = [System.IO.File]::ReadAllText($pathsPath)
+$pathsText = $pathsText.Replace('const ORGANIZATION: &str = "OrangeClient";', 'const ORGANIZATION: &str = "OrangeCommunity";')
+$pathsText = $pathsText.Replace('const APPLICATION: &str = "Orange Client";', 'const APPLICATION: &str = "OrangeClient";')
+$pathsText = $pathsText.Replace('const APPLICATION: &str = "Orange Client-dev";', 'const APPLICATION: &str = "OrangeClient-dev";')
+if (-not $pathsText.Contains('const ORGANIZATION: &str = "OrangeCommunity";')) {
+    throw "OrangeClient storage verification failed: organization folder was not changed."
+}
+if (-not $pathsText.Contains('const APPLICATION: &str = "OrangeClient";')) {
+    throw "OrangeClient storage verification failed: application folder was not changed."
+}
+[System.IO.File]::WriteAllText($pathsPath, $pathsText, $utf8)
 
-# Remove the old saved Downloads\OneClient data-folder path on first OrangeClient startup.
-# Rename the folder itself so metadata, Java downloads, instances and caches stay together.
+# New custom locations use OrangeClient, but Downloads is never accepted as a data root.
+$dataDirPath = Get-SourceFile "packages/oneclient_core/src/settings/data_dir.rs"
+$dataDirText = [System.IO.File]::ReadAllText($dataDirPath)
+$dataDirText = $dataDirText.Replace('pub const FOLDER_NAME: &str = "OneClient";', 'pub const FOLDER_NAME: &str = "OrangeClient";')
+$dataDirText = $dataDirText.Replace("Couldn't work out where OneClient keeps its settings:", "Couldn't work out where OrangeClient keeps its settings:")
+
+$guard = @'
+fn is_downloads_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("Downloads")
+    })
+}
+
+'@
+if (-not $dataDirText.Contains("fn is_downloads_path(path: &Path) -> bool")) {
+    $anchor = "pub async fn looks_empty(dir: &Path, ignored: &[OsString]) -> bool {"
+    if (-not $dataDirText.Contains($anchor)) {
+        throw "Could not insert the Downloads path guard in data_dir.rs."
+    }
+    $dataDirText = $dataDirText.Replace($anchor, $guard + $anchor)
+}
+$checkAnchor = "pub async fn check_exact(path: &Path) -> Result<DataDirCheck, String> {
+    let path = path.to_path_buf();
+"
+$checkReplace = $checkAnchor + @'
+    if is_downloads_path(&path) {
+        return Err(
+            "Orange Client stores its files in its own AppData folder, not in Downloads. Choose This PC or another drive.".to_string()
+        );
+    }
+'@
+if (-not $dataDirText.Contains("Orange Client stores its files in its own AppData folder")) {
+    if (-not $dataDirText.Contains($checkAnchor)) {
+        throw "Could not insert the Downloads path check in data_dir.rs."
+    }
+    $dataDirText = $dataDirText.Replace($checkAnchor, $checkReplace)
+}
+[System.IO.File]::WriteAllText($dataDirPath, $dataDirText, $utf8)
+
+# Startup migration: move old OneClient/Downloads data to AppData\OrangeCommunity\OrangeClient\GameData.
+# The separate GameData folder avoids colliding with settings.json, auth.json or launcher logs.
 $mainPath = Get-SourceFile "packages/oneclient_app/src/main.rs"
 $mainText = [System.IO.File]::ReadAllText($mainPath)
 $oldLoad = '    let settings = rt.block_on(oneclient_core::settings::store::load_settings(None));'
 $newLoad = @'
     let mut settings = rt.block_on(oneclient_core::settings::store::load_settings(None));
 
-    // Migrate a previously selected OneClient data folder to an OrangeClient-owned path.
-    // This is the folder that contains metadata/java, instances, libraries and caches.
-    if let Some(old_dir) = settings.data_dir.clone()
-        && old_dir
+    // Move legacy data out of Downloads and separate it from the old OneClient directory.
+    if let Some(old_dir) = settings.data_dir.clone() {
+        let leaf = old_dir
             .file_name()
-            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("OneClient"))
-    {
-        let preferred = old_dir.with_file_name("OrangeClient");
-        let mut new_dir = preferred.clone();
-        let mut suffix = 1u32;
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let in_downloads = old_dir.components().any(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("Downloads")
+        });
+        let old_product_folder = leaf == "oneclient" || leaf == "oneclient-dev";
 
-        // Never overwrite an existing OrangeClient data folder. Keep both sets of data
-        // by importing the old folder into a uniquely named OrangeClient directory.
-        while new_dir.exists() {
-            new_dir = old_dir.with_file_name(format!("OrangeClient-Imported-{suffix}"));
-            suffix += 1;
-        }
+        if in_downloads || old_product_folder {
+            match oneclient_common::paths::standard_dir() {
+                Ok(app_dir) => {
+                    let preferred = app_dir.join("GameData");
+                    let mut destination = preferred.clone();
+                    let mut suffix = 1u32;
 
-        if old_dir.is_dir() {
-            match std::fs::rename(&old_dir, &new_dir) {
-                Ok(()) => {
-                    tracing::info!(
-                        from = %old_dir.display(),
-                        to = %new_dir.display(),
-                        "migrated the old OneClient data folder to OrangeClient"
-                    );
-                    settings.data_dir = Some(new_dir);
-                    if let Err(err) = rt.block_on(
-                        oneclient_core::settings::store::save_settings(&settings)
-                    ) {
-                        tracing::warn!(
-                            "could not save the migrated OrangeClient data folder setting: {err}"
-                        );
+                    // Never overwrite an existing data folder. Preserve both by using
+                    // a separate import folder if GameData already exists.
+                    while destination.exists() && destination != old_dir {
+                        destination = app_dir.join(format!("GameData-Imported-{suffix}"));
+                        suffix += 1;
+                    }
+
+                    if old_dir == destination {
+                        settings.data_dir = Some(destination);
+                    } else if old_dir.is_dir() {
+                        if let Err(err) = std::fs::create_dir_all(&app_dir) {
+                            tracing::warn!(
+                                path = %app_dir.display(),
+                                "could not create the OrangeClient AppData folder: {err}"
+                            );
+                        } else {
+                            match std::fs::rename(&old_dir, &destination) {
+                                Ok(()) => {
+                                    tracing::info!(
+                                        from = %old_dir.display(),
+                                        to = %destination.display(),
+                                        "moved the previous game data into the OrangeClient AppData folder"
+                                    );
+                                    settings.data_dir = Some(destination);
+                                }
+                                Err(err) => tracing::warn!(
+                                    from = %old_dir.display(),
+                                    to = %destination.display(),
+                                    "could not move the old data folder; leaving it untouched: {err}"
+                                ),
+                            }
+                        }
+                    } else if preferred.is_dir() {
+                        // Recover if a previous run moved the data but could not save settings.
+                        settings.data_dir = Some(preferred);
                     }
                 }
-                Err(err) => {
-                    tracing::warn!(
-                        from = %old_dir.display(),
-                        to = %new_dir.display(),
-                        "could not rename the previous data folder; retaining its existing location: {err}"
-                    );
-                }
+                Err(err) => tracing::warn!(
+                    "could not resolve the OrangeClient AppData folder; old data remains untouched: {err}"
+                ),
             }
-        } else if preferred.is_dir() {
-            // Recover if a previous run renamed the folder but could not save settings.
-            settings.data_dir = Some(preferred);
-            if let Err(err) = rt.block_on(
-                oneclient_core::settings::store::save_settings(&settings)
-            ) {
-                tracing::warn!(
-                    "could not save the recovered OrangeClient data folder setting: {err}"
-                );
+
+            if settings.data_dir != old_dir
+                && let Err(err) = rt.block_on(oneclient_core::settings::store::save_settings(&settings))
+            {
+                tracing::warn!("could not save the migrated OrangeClient data folder setting: {err}");
             }
         }
     }
 '@
-if ($mainText.Contains('Migrate a previously selected OneClient data folder to an OrangeClient-owned path.')) {
-    Write-Host "Orange data-folder migration: already applied to main.rs."
+if ($mainText.Contains('Move legacy data out of Downloads and separate it from the old OneClient directory.')) {
+    Write-Host "OrangeClient startup data migration: already applied."
 } elseif ($mainText.Contains($oldLoad)) {
     $mainText = $mainText.Replace($oldLoad, $newLoad.TrimEnd())
     [System.IO.File]::WriteAllText($mainPath, $mainText, $utf8)
-    Write-Host "Orange data-folder migration: added startup migration to main.rs."
+    Write-Host "OrangeClient startup data migration: added."
 } else {
-    throw "Could not add Orange data-folder migration; settings load statement was not found."
+    throw "Could not add OrangeClient data migration; settings load statement was not found."
 }
 
-# Branding checks are part of source assembly, so a build cannot ship with the old folder name.
-$dataDirText = [System.IO.File]::ReadAllText((Get-SourceFile "packages/oneclient_core/src/settings/data_dir.rs"))
-if (-not $dataDirText.Contains('pub const FOLDER_NAME: &str = "OrangeClient";')) {
-    throw "Orange data-folder verification failed: FOLDER_NAME is not OrangeClient."
+# Verify the final patched source before compiling it.
+$pathsText = [System.IO.File]::ReadAllText($pathsPath)
+if (-not $pathsText.Contains('const ORGANIZATION: &str = "OrangeCommunity";') -or
+    -not $pathsText.Contains('const APPLICATION: &str = "OrangeClient";')) {
+    throw "OrangeClient AppData path verification failed."
 }
-if ($dataDirText.Contains('pub const FOLDER_NAME: &str = "OneClient";')) {
-    throw "Orange data-folder verification failed: the old OneClient folder name is still active."
+$dataDirText = [System.IO.File]::ReadAllText($dataDirPath)
+if (-not $dataDirText.Contains('pub const FOLDER_NAME: &str = "OrangeClient";') -or
+    -not $dataDirText.Contains("fn is_downloads_path(path: &Path) -> bool") -or
+    -not $dataDirText.Contains("Orange Client stores its files in its own AppData folder")) {
+    throw "OrangeClient custom data-folder verification failed."
 }
 $mainText = [System.IO.File]::ReadAllText($mainPath)
-if (-not $mainText.Contains('Migrate a previously selected OneClient data folder to an OrangeClient-owned path.')) {
-    throw "Orange data-folder verification failed: startup migration is missing."
+if (-not $mainText.Contains("Move legacy data out of Downloads and separate it from the old OneClient directory.")) {
+    throw "OrangeClient startup data migration verification failed."
 }
 
-Write-Host "OrangeClient data-folder branding and legacy-folder migration verified."
+Write-Host "Verified: OrangeClient uses its own AppData location and migrates legacy data out of Downloads."
