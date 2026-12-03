@@ -33,6 +33,9 @@ $pathsText = [System.IO.File]::ReadAllText($pathsPath)
 $pathsText = $pathsText.Replace('const ORGANIZATION: &str = "OrangeClient";', 'const ORGANIZATION: &str = "OrangeCommunity";')
 $pathsText = $pathsText.Replace('const APPLICATION: &str = "Orange Client";', 'const APPLICATION: &str = "OrangeClient";')
 $pathsText = $pathsText.Replace('const APPLICATION: &str = "Orange Client-dev";', 'const APPLICATION: &str = "OrangeClient-dev";')
+$pathsText = $pathsText.Replace('"Orange Client-dev"', '"OrangeClient-dev"')
+$pathsText = $pathsText.Replace('"Orange Client"', '"OrangeClient"')
+$pathsText = $pathsText.Replace('"every Polyfrost product shares one folder and takes a single name inside it"', '"OrangeClient keeps its own data under its own organization folder"')
 if (-not $pathsText.Contains('const ORGANIZATION: &str = "OrangeCommunity";')) {
     throw "OrangeClient storage verification failed: organization folder was not changed."
 }
@@ -46,6 +49,7 @@ $dataDirPath = Get-SourceFile "packages/oneclient_core/src/settings/data_dir.rs"
 $dataDirText = [System.IO.File]::ReadAllText($dataDirPath)
 $dataDirText = $dataDirText.Replace('pub const FOLDER_NAME: &str = "OneClient";', 'pub const FOLDER_NAME: &str = "OrangeClient";')
 $dataDirText = $dataDirText.Replace("Couldn't work out where OneClient keeps its settings:", "Couldn't work out where OrangeClient keeps its settings:")
+$dataDirText = $dataDirText.Replace('const PROBE_NAME: &str = ".oneclient_write_test";', 'const PROBE_NAME: &str = ".orangeclient_write_test";')
 
 $guard = @'
 fn is_downloads_path(path: &Path) -> bool {
@@ -154,7 +158,7 @@ $newLoad = @'
                 ),
             }
 
-            if settings.data_dir != old_dir
+            if settings.data_dir.as_ref().is_some_and(|new_dir| new_dir != &old_dir)
                 && let Err(err) = rt.block_on(oneclient_core::settings::store::save_settings(&settings))
             {
                 tracing::warn!("could not save the migrated OrangeClient data folder setting: {err}");
