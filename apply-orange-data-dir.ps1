@@ -135,18 +135,20 @@ $ipcText = [System.IO.File]::ReadAllText($ipcPath)
 $ipcText = [regex]::Replace(
     $ipcText,
     'org[.]polyfrost[.][^"\r\n]*?-dev[.]ipc',
-    'com.orangeclient.launcher-dev.ipc'
+    'dev.orangeclient.Launcher-dev.ipc'
 )
 $ipcText = [regex]::Replace(
     $ipcText,
     'org[.]polyfrost[.][^"\r\n]*?[.]ipc',
-    'com.orangeclient.launcher.ipc'
+    'dev.orangeclient.Launcher.ipc'
 )
+$ipcText = $ipcText.Replace("com.orangeclient.launcher-dev.ipc", "dev.orangeclient.Launcher-dev.ipc")
+$ipcText = $ipcText.Replace("com.orangeclient.launcher.ipc", "dev.orangeclient.Launcher.ipc")
 $ipcEndpoints = $ipcText -split '\r?\n' | Where-Object { $_ -match 'ENDPOINT|pipe' }
 Write-Host "OrangeClient IPC endpoints:"
 $ipcEndpoints | ForEach-Object { Write-Host $_ }
-if (-not $ipcText.Contains("com.orangeclient.launcher.ipc") -or
-    -not $ipcText.Contains("com.orangeclient.launcher-dev.ipc")) {
+if (-not $ipcText.Contains("dev.orangeclient.Launcher.ipc") -or
+    -not $ipcText.Contains("dev.orangeclient.Launcher-dev.ipc")) {
     throw "OrangeClient Windows IPC endpoint verification failed."
 }
 [System.IO.File]::WriteAllText($ipcPath, $ipcText, $utf8)
@@ -290,7 +292,7 @@ if (-not $relocateText.Contains("pub async fn rewrite_java_paths(")) {
 $protocolText = [System.IO.File]::ReadAllText($protocolPath)
 $ipcText = [System.IO.File]::ReadAllText($ipcPath)
 if (-not $protocolText.Contains('pub const SCHEME: &str = "orangeclient";') -or
-    -not $ipcText.Contains("com.orangeclient.launcher.ipc")) {
+    -not $ipcText.Contains("dev.orangeclient.Launcher.ipc")) {
     throw "OrangeClient process/protocol isolation verification failed."
 }
 if (-not $mainText.Contains("Move legacy data out of Downloads and separate it from the old OneClient directory.")) {
