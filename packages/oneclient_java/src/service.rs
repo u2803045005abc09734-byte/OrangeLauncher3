@@ -364,9 +364,46 @@ impl JavaService {
         });
         let session = progress.or(owned.as_ref()).expect("session present");
 
-        let executable = provider
+        let executable = match provider
             .install_package(&package, &self.net, &self.events, Some(session))
-            .await?;
+            .await
+        {
+            Ok(executable) => executable,
+            Err(error)
+                if vendor == &JavaVendor::Microsoft
+                    && matches!(
+                        &error,
+                        JavaError::Request(oneclient_net::RequestError::HashMismatch { .. })
+                    ) =>
+            {
+                tracing::warn!(
+                    major,
+                    package = %package.name,
+                    "Microsoft JDK checksum changed; refreshing official checksum metadata before one retry"
+                );
+
+                let refreshed = provider
+                    .latest_package_by_major(major, &runtime_arches(native_ok), &self.net)
+                    .await?
+                    .ok_or(JavaError::PackageNotFound { major })?;
+
+                if refreshed == package {
+                    return Err(error);
+                }
+
+                tracing::info!(
+                    major,
+                    old_package = %package.name,
+                    new_package = %refreshed.name,
+                    "retrying Microsoft JDK download with refreshed checksum metadata"
+                );
+
+                provider
+                    .install_package(&refreshed, &self.net, &self.events, Some(session))
+                    .await?
+            }
+            Err(error) => return Err(error),
+        };
 
         self.register_checked(&executable, Some(major)).await
     }
