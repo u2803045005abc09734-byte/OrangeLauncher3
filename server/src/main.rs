@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
 };
 use chrono::{DateTime, Duration, Utc};
 use rand_core::OsRng;
@@ -27,8 +27,10 @@ use uuid::Uuid;
 const DUMMY_PASSWORD_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$YmFkIHNhbHQh$DqHGwv6NQV0VcaJi7jeF1E8IpfMXmXcpq4r2kKyqpXk";
 
-const MAX_CAPE_BYTES: usize = 1024 * 1024;
-const MAX_CAPE_WIDTH: u32 = 1024;
+/// Largest accepted cape PNG. HD capes compress well; 16 MiB is enough for 8192x4096 artwork.
+const MAX_CAPE_BYTES: usize = 16 * 1024 * 1024;
+/// Widest accepted cape texture (the height is half of it): 8192x4096 is far sharper than the game can show.
+const MAX_CAPE_WIDTH: u32 = 8192;
 
 #[derive(Clone)]
 struct AppState {
@@ -305,9 +307,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/client/heartbeat", post(client_heartbeat))
         .route(
             "/v1/capes/me",
-            get(get_my_cape).put(upload_cape).delete(delete_my_cape),
+            get(get_my_cape)
+                .put(upload_cape)
+                .delete(delete_my_cape)
+                // Only the cape upload may be large; every other route keeps axum's small default limit.
+                .layer(DefaultBodyLimit::max(MAX_CAPE_BYTES)),
         )
-        .layer(DefaultBodyLimit::max(MAX_CAPE_BYTES))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let allowed_origins =
@@ -951,7 +956,8 @@ async fn get_my_cape(
     }))
 }
 
-/// Publishes or replaces the account's single cape. Cape uploads must be valid PNGs of 64x32 or an HD multiple of it.
+/// Publishes or replaces the account's single cape. Cape uploads must be valid PNGs of 64x32 or an HD multiple of it
+/// (128x64, 256x128, ... up to 8192x4096).
 async fn upload_cape(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -976,7 +982,11 @@ async fn upload_cape(
         return Err(ApiError::bad_request("cape uploads must use image/png"));
     }
 
-    validate_cape_png(&body)?;
+    // Decoding a large PNG takes a moment of CPU time, so it does not run on the async worker threads.
+    let to_check = body.clone();
+    tokio::task::spawn_blocking(move || validate_cape_png(&to_check))
+        .await
+        .map_err(|_| ApiError::internal())??;
 
     let minecraft_uuid =
         sqlx::query_scalar::<_, Option<Uuid>>("SELECT minecraft_uuid FROM users WHERE id = $1")
@@ -1119,10 +1129,11 @@ fn contains_apng_chunks(data: &[u8]) -> bool {
     false
 }
 
-/// Validate the PNG container and fully decode the small cape texture before storing it.
+/// Validate the PNG container and decode the whole texture before storing it. The image is decoded row by row, so
+/// even a very large cape never needs more memory than a single row.
 fn validate_cape_png(data: &[u8]) -> ApiResult<()> {
     if data.is_empty() || data.len() > MAX_CAPE_BYTES {
-        return Err(ApiError::bad_request("cape PNG must be smaller than 1 MiB"));
+        return Err(ApiError::bad_request("cape PNG must be 16 MiB or smaller"));
     }
     if contains_apng_chunks(data) {
         return Err(ApiError::bad_request("animated PNG capes are not allowed"));
@@ -1137,14 +1148,15 @@ fn validate_cape_png(data: &[u8]) -> ApiResult<()> {
     let (width, height) = (info.width, info.height);
     if width < 64 || width > MAX_CAPE_WIDTH || width % 64 != 0 || height != width / 2 {
         return Err(ApiError::bad_request(
-            "cape PNG must be 64x32 or an HD multiple of it (128x64, 256x128, ...)",
+            "cape PNG must be 64x32 or an HD multiple of it (128x64, 256x128, ... up to 8192x4096)",
         ));
     }
 
-    let mut decoded = vec![0; reader.output_buffer_size()];
-    reader
-        .next_frame(&mut decoded)
-        .map_err(|_| ApiError::bad_request("cape PNG data is corrupted"))?;
+    while reader
+        .next_row()
+        .map_err(|_| ApiError::bad_request("cape PNG data is corrupted"))?
+        .is_some()
+    {}
 
     Ok(())
 }
@@ -1211,4 +1223,44 @@ fn valid_username(username: &str) -> bool {
         && username
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("header");
+            writer
+                .write_image_data(&vec![0u8; (width * height * 4) as usize])
+                .expect("pixels");
+        }
+        out
+    }
+
+    #[test]
+    fn accepts_standard_and_hd_capes() {
+        for width in [64, 128, 1024, 2048, 4096, 8192] {
+            assert!(
+                validate_cape_png(&png_of(width, width / 2)).is_ok(),
+                "{width}x{} should be accepted",
+                width / 2
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_other_shapes_and_damaged_files() {
+        assert!(validate_cape_png(&png_of(100, 50)).is_err(), "not a multiple of 64");
+        assert!(validate_cape_png(&png_of(64, 64)).is_err(), "wrong proportions");
+        assert!(validate_cape_png(b"not a png").is_err());
+        let mut damaged = png_of(1024, 512);
+        damaged.truncate(damaged.len() - 20);
+        assert!(validate_cape_png(&damaged).is_err(), "truncated image data");
+    }
 }
