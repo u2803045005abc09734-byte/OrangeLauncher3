@@ -1256,8 +1256,14 @@ mod tests {
 
     #[test]
     fn rejects_other_shapes_and_damaged_files() {
-        assert!(validate_cape_png(&png_of(100, 50)).is_err(), "not a multiple of 64");
-        assert!(validate_cape_png(&png_of(64, 64)).is_err(), "wrong proportions");
+        assert!(
+            validate_cape_png(&png_of(100, 50)).is_err(),
+            "not a multiple of 64"
+        );
+        assert!(
+            validate_cape_png(&png_of(64, 64)).is_err(),
+            "wrong proportions"
+        );
         assert!(validate_cape_png(b"not a png").is_err());
         let mut damaged = png_of(1024, 512);
         damaged.truncate(damaged.len() - 20);
