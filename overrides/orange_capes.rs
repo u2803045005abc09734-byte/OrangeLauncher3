@@ -2026,10 +2026,21 @@ impl Component for Capes {
                     .spacing(8.)
                     .cross_align(Alignment::Center)
                     .child(open_file)
-                    .child(label().text("as").font_size(text_size(11.)).color(colors::fg_secondary()))
-                    .child(import_options)
                     .child(reset)
                     .child(clear),
+            )
+            .child(
+                rect()
+                    .horizontal()
+                    .spacing(8.)
+                    .cross_align(Alignment::Center)
+                    .child(
+                        label()
+                            .text("The picture is a")
+                            .font_size(text_size(11.))
+                            .color(colors::fg_secondary()),
+                    )
+                    .child(import_options),
             )
             .child(rect().horizontal().spacing(10.).cross_align(Alignment::Center).child(publish).child(use_button).child(save_button).child(remove));
 
