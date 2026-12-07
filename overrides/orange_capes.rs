@@ -5,8 +5,8 @@ use freya::elements::image::{AspectRatio, ImageHandle, image};
 use freya::prelude::*;
 
 use crate::components::{
-    Button, ButtonSize, ButtonVariant, ColorPicker, Icon, IconType, LocalImage, PlayerModel, ScrollArea, Segment,
-    SegmentedControl, TooltipPlacement,
+    Button, ButtonSize, ButtonVariant, ColorPicker, Icon, IconType, LocalImage, PlayerModel,
+    ScrollArea, Segment, SegmentedControl, TooltipPlacement,
 };
 use crate::orange_api::{self, OrangeSession};
 use crate::theme::{colors, rounded, text_size};
@@ -134,11 +134,19 @@ fn face_rect(x: usize, y: usize, scale: usize) -> Option<(usize, usize, usize, u
 }
 
 fn pack(color: Color) -> u32 {
-    ((color.a() as u32) << 24) | ((color.r() as u32) << 16) | ((color.g() as u32) << 8) | color.b() as u32
+    ((color.a() as u32) << 24)
+        | ((color.r() as u32) << 16)
+        | ((color.g() as u32) << 8)
+        | color.b() as u32
 }
 
 fn unpack(value: u32) -> Color {
-    Color::from_argb((value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8)
+    Color::from_argb(
+        (value >> 24) as u8,
+        (value >> 16) as u8,
+        (value >> 8) as u8,
+        value as u8,
+    )
 }
 
 fn darken(value: u32) -> u32 {
@@ -158,7 +166,10 @@ struct CapeDoc {
 
 impl CapeDoc {
     fn blank(scale: usize) -> Self {
-        Self { scale, pixels: vec![0; BASE_W * scale * BASE_H * scale] }
+        Self {
+            scale,
+            pixels: vec![0; BASE_W * scale * BASE_H * scale],
+        }
     }
 
     /// Template colours follow Mojang's cape template: every face has its own colour.
@@ -173,7 +184,13 @@ impl CapeDoc {
             pack(Color::from_argb(255, 72, 190, 205)), // left edge: cyan
         ];
         for (index, &(fx, fy, fw, fh)) in FACES.iter().enumerate() {
-            doc.fill_rect(fx * scale, fy * scale, fw * scale, fh * scale, colors[index]);
+            doc.fill_rect(
+                fx * scale,
+                fy * scale,
+                fw * scale,
+                fh * scale,
+                colors[index],
+            );
         }
         doc
     }
@@ -248,14 +265,22 @@ impl CapeDoc {
             );
             return doc_from_rgba(&resized, to);
         }
-        CapeDoc { scale: to, pixels: out }
+        CapeDoc {
+            scale: to,
+            pixels: out,
+        }
     }
 }
 
 fn doc_to_rgba(doc: &CapeDoc) -> Result<image::RgbaImage, String> {
     let mut raw = Vec::with_capacity(doc.pixels.len() * 4);
     for &value in &doc.pixels {
-        raw.extend_from_slice(&[(value >> 16) as u8, (value >> 8) as u8, value as u8, (value >> 24) as u8]);
+        raw.extend_from_slice(&[
+            (value >> 16) as u8,
+            (value >> 8) as u8,
+            value as u8,
+            (value >> 24) as u8,
+        ]);
     }
     image::RgbaImage::from_raw(doc.width() as u32, doc.height() as u32, raw)
         .ok_or_else(|| "Could not create the image.".to_string())
@@ -288,7 +313,9 @@ fn encode_within_limit(doc: &CapeDoc) -> Result<(Vec<u8>, usize), String> {
             return Ok((png, current.scale));
         }
         if current.scale <= 1 {
-            return Err("This cape is too big even at the smallest size (16 MiB limit).".to_string());
+            return Err(
+                "This cape is too big even at the smallest size (16 MiB limit).".to_string(),
+            );
         }
         let next = (current.scale * 3 / 4).max(1).min(current.scale - 1);
         current = current.rescaled(next);
@@ -315,7 +342,9 @@ fn gallery_copy(data: &[u8]) -> Option<Vec<u8>> {
     }
     let small = image::imageops::resize(&img, 512, 256, image::imageops::FilterType::Triangle);
     let mut out = Vec::new();
-    small.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    small
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
     Some(out)
 }
 
@@ -331,8 +360,15 @@ fn decode_image(bytes: &[u8]) -> Result<image::RgbaImage, String> {
         .map_err(|_| invalid())?
         .into_dimensions()
         .map_err(|_| invalid())?;
-    if w == 0 || h == 0 || w > MAX_IMPORT_EDGE || h > MAX_IMPORT_EDGE || w as u64 * h as u64 > MAX_IMPORT_PIXELS {
-        return Err(format!("That picture is too big ({w}×{h}). The limit is {MAX_IMPORT_EDGE} pixels per side."));
+    if w == 0
+        || h == 0
+        || w > MAX_IMPORT_EDGE
+        || h > MAX_IMPORT_EDGE
+        || w as u64 * h as u64 > MAX_IMPORT_PIXELS
+    {
+        return Err(format!(
+            "That picture is too big ({w}×{h}). The limit is {MAX_IMPORT_EDGE} pixels per side."
+        ));
     }
     let decoded = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -344,7 +380,12 @@ fn decode_image(bytes: &[u8]) -> Result<image::RgbaImage, String> {
 
 /// Finds the cape layout that has the proportions of a picture.
 fn detect_layout(w: usize, h: usize) -> Option<Layout> {
-    const ALL: [Layout; 4] = [Layout::Atlas, Layout::OptiFine, Layout::Cutout, Layout::Front];
+    const ALL: [Layout; 4] = [
+        Layout::Atlas,
+        Layout::OptiFine,
+        Layout::Cutout,
+        Layout::Front,
+    ];
     for layout in ALL {
         let (bw, bh) = layout.base();
         if w * bh == h * bw {
@@ -388,7 +429,10 @@ fn derive_from_front(doc: &mut CapeDoc) {
 }
 
 /// Turns a picture of any size into a cape texture. `wanted` forces a layout; `None` guesses it from the proportions.
-fn import_cape(img: &image::RgbaImage, wanted: Option<Layout>) -> Result<(CapeDoc, String), String> {
+fn import_cape(
+    img: &image::RgbaImage,
+    wanted: Option<Layout>,
+) -> Result<(CapeDoc, String), String> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     if w == 0 || h == 0 {
         return Err("The picture is empty.".to_string());
@@ -410,8 +454,12 @@ fn import_cape(img: &image::RgbaImage, wanted: Option<Layout>) -> Result<(CapeDo
     // Detail level: as many cape pixels as the picture has, but not more than the server accepts.
     let by_width = (w as f32 / bw as f32).round() as usize;
     let by_height = (h as f32 / bh as f32).round() as usize;
-    let scale = if exact_proportions || close_proportions { by_width } else { by_width.min(by_height) }
-        .clamp(1, MAX_SCALE);
+    let scale = if exact_proportions || close_proportions {
+        by_width
+    } else {
+        by_width.min(by_height)
+    }
+    .clamp(1, MAX_SCALE);
     let (target_w, target_h) = ((bw * scale) as u32, (bh * scale) as u32);
 
     let fitted;
@@ -419,7 +467,11 @@ fn import_cape(img: &image::RgbaImage, wanted: Option<Layout>) -> Result<(CapeDo
         img
     } else {
         let growing = target_w > img.width() && target_h > img.height();
-        let filter = if growing { image::imageops::FilterType::Nearest } else { image::imageops::FilterType::CatmullRom };
+        let filter = if growing {
+            image::imageops::FilterType::Nearest
+        } else {
+            image::imageops::FilterType::CatmullRom
+        };
         fitted = image::imageops::resize(img, target_w, target_h, filter);
         &fitted
     };
@@ -427,12 +479,20 @@ fn import_cape(img: &image::RgbaImage, wanted: Option<Layout>) -> Result<(CapeDo
     let mut doc = CapeDoc::blank(scale);
     let stride = doc.width();
     let source_w = source.width() as usize;
-    let copy_block = |doc: &mut CapeDoc, from_x: usize, from_y: usize, to_x: usize, to_y: usize, bw: usize, bh: usize| {
+    let copy_block = |doc: &mut CapeDoc,
+                      from_x: usize,
+                      from_y: usize,
+                      to_x: usize,
+                      to_y: usize,
+                      bw: usize,
+                      bh: usize| {
         for y in 0..bh {
             for x in 0..bw {
                 let p = source.get_pixel((from_x + x) as u32, (from_y + y) as u32);
-                doc.pixels[(to_y + y) * stride + to_x + x] =
-                    ((p[3] as u32) << 24) | ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
+                doc.pixels[(to_y + y) * stride + to_x + x] = ((p[3] as u32) << 24)
+                    | ((p[0] as u32) << 16)
+                    | ((p[1] as u32) << 8)
+                    | p[2] as u32;
             }
         }
     };
@@ -448,7 +508,15 @@ fn import_cape(img: &image::RgbaImage, wanted: Option<Layout>) -> Result<(CapeDo
             copy_block(&mut doc, 0, 0, 0, 0, source_w, source.height() as usize);
         }
         Layout::Front => {
-            copy_block(&mut doc, 0, 0, scale, scale, source_w, source.height() as usize);
+            copy_block(
+                &mut doc,
+                0,
+                0,
+                scale,
+                scale,
+                source_w,
+                source.height() as usize,
+            );
             derive_from_front(&mut doc);
         }
     }
@@ -461,7 +529,9 @@ fn import_cape(img: &image::RgbaImage, wanted: Option<Layout>) -> Result<(CapeDo
         doc.height()
     );
     if guessed && wanted.is_none() && !(exact_proportions || close_proportions) {
-        text.push_str(" The picture had no cape proportions, so it was stretched onto the cape's front.");
+        text.push_str(
+            " The picture had no cape proportions, so it was stretched onto the cape's front.",
+        );
     } else if !guessed && !(exact_proportions || close_proportions) {
         text.push_str(" The picture was stretched to fit this format.");
     }
@@ -484,7 +554,11 @@ fn max_zoom(scale: usize) -> f32 {
 
 impl View {
     fn fit() -> Self {
-        Self { zoom: 1.0, cx: GRID_W as f32 / 2.0, cy: GRID_H as f32 / 2.0 }
+        Self {
+            zoom: 1.0,
+            cx: GRID_W as f32 / 2.0,
+            cy: GRID_H as f32 / 2.0,
+        }
     }
 
     fn size(&self) -> (f32, f32) {
@@ -535,7 +609,9 @@ struct Editor {
 }
 
 fn brush_sizes(scale: usize) -> Vec<usize> {
-    let mut sizes: Vec<usize> = vec![1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512];
+    let mut sizes: Vec<usize> = vec![
+        1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512,
+    ];
     for cells in [1usize, 2, 3, 4, 5, 6, 8, 10, 12, 16] {
         sizes.push(cells * scale);
     }
@@ -548,9 +624,18 @@ fn brush_sizes(scale: usize) -> Vec<usize> {
 fn step_brush(current: usize, scale: usize, bigger: bool) -> usize {
     let sizes = brush_sizes(scale);
     if bigger {
-        sizes.iter().copied().find(|&size| size > current).unwrap_or(current)
+        sizes
+            .iter()
+            .copied()
+            .find(|&size| size > current)
+            .unwrap_or(current)
     } else {
-        sizes.iter().rev().copied().find(|&size| size < current).unwrap_or(current)
+        sizes
+            .iter()
+            .rev()
+            .copied()
+            .find(|&size| size < current)
+            .unwrap_or(current)
     }
 }
 
@@ -584,7 +669,10 @@ impl Editor {
                 ((ty / k as f32).floor() as i64 - first) * k as i64,
             )
         } else {
-            ((tx - size as f32 / 2.0).round() as i64, (ty - size as f32 / 2.0).round() as i64)
+            (
+                (tx - size as f32 / 2.0).round() as i64,
+                (ty - size as f32 / 2.0).round() as i64,
+            )
         };
         let radius = size as f32 / 2.0;
         let (centre_x, centre_y) = (x0 as f32 + radius, y0 as f32 + radius);
@@ -637,7 +725,9 @@ impl Editor {
             return;
         }
         let k = self.doc.scale;
-        let Some((fx, fy, fw, fh)) = face_rect(tx as usize, ty as usize, k) else { return };
+        let Some((fx, fy, fw, fh)) = face_rect(tx as usize, ty as usize, k) else {
+            return;
+        };
         let stride = self.doc.width();
         for y in fy..fy + fh {
             for x in fx..fx + fw {
@@ -688,7 +778,12 @@ impl Editor {
         while self.undo_stack.len() > MAX_HISTORY {
             self.undo_stack.remove(0);
         }
-        let mut total: usize = self.undo_stack.iter().chain(self.redo_stack.iter()).map(edit_cost).sum();
+        let mut total: usize = self
+            .undo_stack
+            .iter()
+            .chain(self.redo_stack.iter())
+            .map(edit_cost)
+            .sum();
         while total > HISTORY_BUDGET_BYTES && self.undo_stack.len() > 1 {
             let dropped = self.undo_stack.remove(0);
             total = total.saturating_sub(edit_cost(&dropped));
@@ -719,7 +814,9 @@ impl Editor {
 
     fn undo(&mut self) -> bool {
         self.finish_stroke();
-        let Some(edit) = self.undo_stack.pop() else { return false };
+        let Some(edit) = self.undo_stack.pop() else {
+            return false;
+        };
         match edit {
             Edit::Pixels(changes) => {
                 for &(index, old, _) in changes.iter().rev() {
@@ -738,7 +835,9 @@ impl Editor {
 
     fn redo(&mut self) -> bool {
         self.finish_stroke();
-        let Some(edit) = self.redo_stack.pop() else { return false };
+        let Some(edit) = self.redo_stack.pop() else {
+            return false;
+        };
         match edit {
             Edit::Pixels(changes) => {
                 for &(index, _, new) in changes.iter() {
@@ -807,12 +906,21 @@ fn render_view(doc: &CapeDoc, view: &View, grid: bool) -> Vec<u8> {
             let u = u0 + (ox as f32 + 0.5) * du;
             let cell_x = u.floor();
             let mut rgb = [22.0f32, 22.0, 26.0];
-            if cell_x >= 0.0 && cell_y >= 0.0 && (cell_x as usize) < GRID_W && (cell_y as usize) < GRID_H {
+            if cell_x >= 0.0
+                && cell_y >= 0.0
+                && (cell_x as usize) < GRID_W
+                && (cell_y as usize) < GRID_H
+            {
                 if let Some((fx, fy, fw, fh)) = face_of(cell_x as usize, cell_y as usize) {
-                    rgb = if (ox / 16 + oy / 16) % 2 == 0 { [70.0, 70.0, 78.0] } else { [92.0, 92.0, 100.0] };
+                    rgb = if (ox / 16 + oy / 16) % 2 == 0 {
+                        [70.0, 70.0, 78.0]
+                    } else {
+                        [92.0, 92.0, 100.0]
+                    };
 
                     // The pixel itself, laid over the checkerboard
-                    let (mut sum_a, mut sum_r, mut sum_g, mut sum_b, mut samples) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let (mut sum_a, mut sum_r, mut sum_g, mut sum_b, mut samples) =
+                        (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
                     let mut add = |value: u32| {
                         let a = (value >> 24) as f32;
                         sum_a += a;
@@ -822,7 +930,12 @@ fn render_view(doc: &CapeDoc, view: &View, grid: bool) -> Vec<u8> {
                         samples += 1.0;
                     };
                     if supersample {
-                        for (sx, sy) in [(-0.25f32, -0.25f32), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
+                        for (sx, sy) in [
+                            (-0.25f32, -0.25f32),
+                            (0.25, -0.25),
+                            (-0.25, 0.25),
+                            (0.25, 0.25),
+                        ] {
                             add(at(u + sx * du, v + sy * dv));
                         }
                     } else {
@@ -832,12 +945,16 @@ fn render_view(doc: &CapeDoc, view: &View, grid: bool) -> Vec<u8> {
                         let coverage = sum_a / samples / 255.0;
                         let colour = [sum_r / sum_a, sum_g / sum_a, sum_b / sum_a];
                         for channel in 0..3 {
-                            rgb[channel] = rgb[channel] * (1.0 - coverage) + colour[channel] * coverage;
+                            rgb[channel] =
+                                rgb[channel] * (1.0 - coverage) + colour[channel] * coverage;
                         }
                     }
 
                     // Face outline, then the cape pixel grid
-                    let edge = (u - fx as f32).min((fx + fw) as f32 - u).min(v - fy as f32).min((fy + fh) as f32 - v);
+                    let edge = (u - fx as f32)
+                        .min((fx + fw) as f32 - u)
+                        .min(v - fy as f32)
+                        .min((fy + fh) as f32 - v);
                     // Lines are two picture pixels wide, which is one launcher pixel
                     let mix = if edge < du * 2.0 {
                         0.45
@@ -888,7 +1005,10 @@ fn refresh_preview(
     };
     try_set(preview_busy, true);
     spawn_global(async move {
-        let bytes = tokio::task::spawn_blocking(move || preview_png(&snapshot)).await.ok().flatten();
+        let bytes = tokio::task::spawn_blocking(move || preview_png(&snapshot))
+            .await
+            .ok()
+            .flatten();
         if let Some(bytes) = bytes {
             try_set(preview, Some(bytes));
         }
@@ -1012,7 +1132,14 @@ impl Component for Capes {
                 bytes::Bytes::from(pixels),
                 skia_safe::AlphaType::Opaque,
             );
-            (ed.can_undo(), ed.can_redo(), ed.doc.scale, ed.brush, ed.view.zoom, handle)
+            (
+                ed.can_undo(),
+                ed.can_redo(),
+                ed.doc.scale,
+                ed.brush,
+                ed.view.zoom,
+                handle,
+            )
         };
         let canvas_picture = match handle {
             Some(handle) => image(handle)
@@ -1021,7 +1148,10 @@ impl Component for Capes {
                 .aspect_ratio(AspectRatio::None)
                 .sampling_mode(SamplingMode::Bilinear)
                 .into_element(),
-            None => rect().width(Size::px(VIEW_W as f32)).height(Size::px(VIEW_H as f32)).into_element(),
+            None => rect()
+                .width(Size::px(VIEW_W as f32))
+                .height(Size::px(VIEW_H as f32))
+                .into_element(),
         };
 
         let canvas = rect()
@@ -1035,7 +1165,10 @@ impl Component for Capes {
                 e.stop_propagation();
                 e.prevent_default();
                 let point = e.global_location();
-                let secondary = matches!(e.data().button(), Some(MouseButton::Right) | Some(MouseButton::Middle));
+                let secondary = matches!(
+                    e.data().button(),
+                    Some(MouseButton::Right) | Some(MouseButton::Middle)
+                );
                 if secondary || (e.data().is_primary() && *tool.peek() == Tool::Pan) {
                     panning.set(Some((point.x, point.y)));
                     return;
@@ -1053,7 +1186,9 @@ impl Component for Capes {
                 if let Some((lx, ly)) = last {
                     let mut editor = editor;
                     panning.set(Some((point.x, point.y)));
-                    editor.write().pan_by((point.x - lx) as f32, (point.y - ly) as f32);
+                    editor
+                        .write()
+                        .pan_by((point.x - lx) as f32, (point.y - ly) as f32);
                 } else if *dragging.peek() {
                     apply(point, false);
                     refresh_preview(editor, preview_bytes, preview_busy, true);
@@ -1085,7 +1220,8 @@ impl Component for Capes {
 
         // ---- Preview: your own skin wearing the cape, seen from behind (drag to rotate) ----
         let account_query = crate::hooks::use_current_account();
-        let preview_id = crate::hooks::try_default_account(&account_query).map(|account| account.id);
+        let preview_id =
+            crate::hooks::try_default_account(&account_query).map(|account| account.id);
         let preview = rect()
             .width(Size::px(200.))
             .height(Size::px(VIEW_H as f32))
@@ -1114,7 +1250,11 @@ impl Component for Capes {
         let tool_button = |text: &'static str, value: Tool| {
             let mut tool = tool;
             Button::new()
-                .variant(if current_tool == value { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+                .variant(if current_tool == value {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
                 .size(ButtonSize::Small)
                 .on_press(move |_| tool.set(value))
                 .text(text)
@@ -1141,7 +1281,11 @@ impl Component for Capes {
                         refresh_preview(editor, preview_bytes, preview_busy, false);
                     }
                 })
-                .child(Icon::new(IconType::ArrowLeft).size(14.).color(history_icon_color(can_undo)))
+                .child(
+                    Icon::new(IconType::ArrowLeft)
+                        .size(14.)
+                        .color(history_icon_color(can_undo)),
+                )
         };
         let redo_button = {
             let mut editor = editor;
@@ -1157,7 +1301,11 @@ impl Component for Capes {
                         refresh_preview(editor, preview_bytes, preview_busy, false);
                     }
                 })
-                .child(Icon::new(IconType::ArrowRight).size(14.).color(history_icon_color(can_redo)))
+                .child(
+                    Icon::new(IconType::ArrowRight)
+                        .size(14.)
+                        .color(history_icon_color(can_redo)),
+                )
         };
 
         let brush_minus = {
@@ -1188,7 +1336,11 @@ impl Component for Capes {
             let current = *shape.read();
             let mut shape = shape;
             Button::new()
-                .variant(if current == value { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+                .variant(if current == value {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
                 .size(ButtonSize::Small)
                 .on_press(move |_| shape.set(value))
                 .text(text)
@@ -1196,7 +1348,11 @@ impl Component for Capes {
         let grid_button = {
             let on = *grid.read();
             Button::new()
-                .variant(if on { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+                .variant(if on {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
                 .size(ButtonSize::Small)
                 .on_press(move |_| {
                     let next = !*grid.peek();
@@ -1228,7 +1384,12 @@ impl Component for Capes {
                     .height(Size::px(24.))
                     .corner_radius(rounded(6.))
                     .background(swatch)
-                    .border(Border::new().fill(colors::component_border()).width(1.).alignment(BorderAlignment::Inner))
+                    .border(
+                        Border::new()
+                            .fill(colors::component_border())
+                            .width(1.)
+                            .alignment(BorderAlignment::Inner),
+                    )
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |_| {
                         color.set(swatch);
@@ -1244,12 +1405,21 @@ impl Component for Capes {
             .horizontal()
             .spacing(6.)
             .cross_align(Alignment::Center)
-            .child(label().text("Detail").font_size(text_size(11.)).color(colors::fg_secondary()));
+            .child(
+                label()
+                    .text("Detail")
+                    .font_size(text_size(11.))
+                    .color(colors::fg_secondary()),
+            );
         for step in DETAIL_STEPS {
             let mut editor = editor;
             detail_row = detail_row.child(
                 Button::new()
-                    .variant(if current_scale == step { ButtonVariant::Primary } else { ButtonVariant::Secondary })
+                    .variant(if current_scale == step {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
                     .size(ButtonSize::Small)
                     .on_press(move |_| {
                         {
@@ -1360,14 +1530,24 @@ impl Component for Capes {
                     Button::new()
                         .secondary()
                         .size(ButtonSize::Small)
-                        .on_press(move |_| editor_out.write().zoom_at(VIEW_W as f32 / 2.0, VIEW_H as f32 / 2.0, 1.0 / 1.5))
+                        .on_press(move |_| {
+                            editor_out.write().zoom_at(
+                                VIEW_W as f32 / 2.0,
+                                VIEW_H as f32 / 2.0,
+                                1.0 / 1.5,
+                            )
+                        })
                         .text("Zoom −"),
                 )
                 .child(
                     Button::new()
                         .secondary()
                         .size(ButtonSize::Small)
-                        .on_press(move |_| editor_in.write().zoom_at(VIEW_W as f32 / 2.0, VIEW_H as f32 / 2.0, 1.5))
+                        .on_press(move |_| {
+                            editor_in
+                                .write()
+                                .zoom_at(VIEW_W as f32 / 2.0, VIEW_H as f32 / 2.0, 1.5)
+                        })
                         .text("Zoom +"),
                 )
                 .child(
@@ -1474,15 +1654,26 @@ impl Component for Capes {
                                 .map(|d| d.as_secs())
                                 .unwrap_or(0);
                             std::fs::create_dir_all(&dir)
-                                .and_then(|_| std::fs::write(dir.join(format!("cape-{stamp}.png")), png))
-                                .map_err(|_| "Could not save the cape on this computer.".to_string())
+                                .and_then(|_| {
+                                    std::fs::write(dir.join(format!("cape-{stamp}.png")), png)
+                                })
+                                .map_err(|_| {
+                                    "Could not save the cape on this computer.".to_string()
+                                })
                         })
                         .await
-                        .unwrap_or_else(|_| Err("Could not save the cape on this computer.".to_string()));
+                        .unwrap_or_else(|_| {
+                            Err("Could not save the cape on this computer.".to_string())
+                        });
                         match written {
                             Ok(()) => {
                                 try_set(saved, list_saved());
-                                try_set(message, Some("Cape saved — find it under Saved capes below.".to_string()));
+                                try_set(
+                                    message,
+                                    Some(
+                                        "Cape saved — find it under Saved capes below.".to_string(),
+                                    ),
+                                );
                             }
                             Err(error) => try_set(message, Some(error)),
                         }
@@ -1499,7 +1690,9 @@ impl Component for Capes {
                 .size(ButtonSize::Small)
                 .disabled(session.is_none())
                 .on_press(move |_| {
-                    let Some(active) = session.clone() else { return };
+                    let Some(active) = session.clone() else {
+                        return;
+                    };
                     spawn_global(async move {
                         match orange_api::delete_cape(&active.access_token).await {
                             Ok(()) => try_set(message, Some("Your cape was removed.".to_string())),
@@ -1522,15 +1715,30 @@ impl Component for Capes {
                     spawn_global(async move {
                         match orange_api::community_capes().await {
                             Ok(capes) => {
-                                let cache = std::env::temp_dir().join("OrangeClient").join("community-capes");
+                                let cache = std::env::temp_dir()
+                                    .join("OrangeClient")
+                                    .join("community-capes");
                                 let mut entries = Vec::new();
                                 if tokio::fs::create_dir_all(&cache).await.is_ok() {
-                                    for cape in capes.into_iter().filter(|c| Some(c.minecraft_uuid) != own).take(12) {
-                                        if let Ok(bytes) = orange_api::download_cape_texture(&cape.texture_url).await {
-                                            let path = cache.join(format!("{}.png", cape.minecraft_uuid.simple()));
+                                    for cape in capes
+                                        .into_iter()
+                                        .filter(|c| Some(c.minecraft_uuid) != own)
+                                        .take(12)
+                                    {
+                                        if let Ok(bytes) =
+                                            orange_api::download_cape_texture(&cape.texture_url)
+                                                .await
+                                        {
+                                            let path = cache.join(format!(
+                                                "{}.png",
+                                                cape.minecraft_uuid.simple()
+                                            ));
                                             // Very big capes are shrunk for the list (off the UI thread)
                                             let Ok(small) =
-                                                tokio::task::spawn_blocking(move || gallery_copy(&bytes).unwrap_or(bytes)).await
+                                                tokio::task::spawn_blocking(move || {
+                                                    gallery_copy(&bytes).unwrap_or(bytes)
+                                                })
+                                                .await
                                             else {
                                                 continue;
                                             };
@@ -1592,21 +1800,33 @@ impl Component for Capes {
                     .size(ButtonSize::Small)
                     .disabled(session.is_none())
                     .on_press(move |_| {
-                        let Some(active) = session.clone() else { return };
+                        let Some(active) = session.clone() else {
+                            return;
+                        };
                         let path = path.clone();
                         spawn_global(async move {
                             let result = if is_on {
                                 orange_api::delete_cape(&active.access_token).await
                             } else {
                                 match tokio::fs::read(&path).await {
-                                    Ok(png) => orange_api::publish_cape(&active.access_token, png, true).await,
+                                    Ok(png) => {
+                                        orange_api::publish_cape(&active.access_token, png, true)
+                                            .await
+                                    }
                                     Err(_) => Err("Could not read the saved cape.".to_string()),
                                 }
                             };
                             match result {
                                 Ok(()) => {
                                     try_set(equipped, if is_on { None } else { Some(path) });
-                                    try_set(message, Some(if is_on { "Cape unequipped.".to_string() } else { "Cape equipped.".to_string() }));
+                                    try_set(
+                                        message,
+                                        Some(if is_on {
+                                            "Cape unequipped.".to_string()
+                                        } else {
+                                            "Cape equipped.".to_string()
+                                        }),
+                                    );
                                 }
                                 Err(error) => try_set(message, Some(plain_error(error))),
                             }
@@ -1632,7 +1852,13 @@ impl Component for Capes {
                     .padding(8.)
                     .corner_radius(rounded(10.))
                     .background(colors::component_bg())
-                    .child(rect().width(Size::px(136.)).height(Size::px(68.)).overflow(Overflow::Clip).child(LocalImage::new(path.clone(), 256, false).picked(true)))
+                    .child(
+                        rect()
+                            .width(Size::px(136.))
+                            .height(Size::px(68.))
+                            .overflow(Overflow::Clip)
+                            .child(LocalImage::new(path.clone(), 256, false).picked(true)),
+                    )
                     .child(rect().horizontal().spacing(6.).child(equip).child(delete)),
             );
         }
@@ -1645,29 +1871,32 @@ impl Component for Capes {
             "Sign in with a Microsoft Minecraft account in the launcher to publish.".to_string()
         };
 
-        let import_options = SegmentedControl::new(import_as)
-            .height(32.)
-            .segment(Segment::new(ImportAs::Auto).label("Auto").tooltip("Recognise the picture by its proportions"))
-            .segment(
-                Segment::new(ImportAs::Atlas)
-                    .label("Full 64×32")
-                    .tooltip("The whole cape file (64×32, or any HD multiple of it)"),
-            )
-            .segment(
-                Segment::new(ImportAs::Cutout)
-                    .label("Cut-out 22×17")
-                    .tooltip("Only the cape area (22×17, for example 352×272)"),
-            )
-            .segment(
-                Segment::new(ImportAs::OptiFine)
-                    .label("OptiFine 46×22")
-                    .tooltip("An OptiFine cape with elytra part (46×22 or an HD multiple)"),
-            )
-            .segment(
-                Segment::new(ImportAs::Front)
-                    .label("Front only")
-                    .tooltip("One picture for the back of the cape; the rest is filled in for you"),
-            );
+        let import_options =
+            SegmentedControl::new(import_as)
+                .height(32.)
+                .segment(
+                    Segment::new(ImportAs::Auto)
+                        .label("Auto")
+                        .tooltip("Recognise the picture by its proportions"),
+                )
+                .segment(
+                    Segment::new(ImportAs::Atlas)
+                        .label("Full 64×32")
+                        .tooltip("The whole cape file (64×32, or any HD multiple of it)"),
+                )
+                .segment(
+                    Segment::new(ImportAs::Cutout)
+                        .label("Cut-out 22×17")
+                        .tooltip("Only the cape area (22×17, for example 352×272)"),
+                )
+                .segment(
+                    Segment::new(ImportAs::OptiFine)
+                        .label("OptiFine 46×22")
+                        .tooltip("An OptiFine cape with elytra part (46×22 or an HD multiple)"),
+                )
+                .segment(Segment::new(ImportAs::Front).label("Front only").tooltip(
+                    "One picture for the back of the cape; the rest is filled in for you",
+                ));
 
         let mut body = rect()
             .vertical()
@@ -1811,7 +2040,12 @@ impl Component for Capes {
                     .padding(Gaps::new_symmetric(8., 10.))
                     .corner_radius(rounded(8.))
                     .background(colors::component_bg())
-                    .child(label().text(text).font_size(text_size(11.)).color(colors::fg_secondary())),
+                    .child(
+                        label()
+                            .text(text)
+                            .font_size(text_size(11.))
+                            .color(colors::fg_secondary()),
+                    ),
             );
         }
 
@@ -1840,7 +2074,9 @@ impl Component for Capes {
             .height(Size::fill())
             .overflow(Overflow::Clip)
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                if !(e.modifiers.contains(Modifiers::CONTROL) || e.modifiers.contains(Modifiers::META)) {
+                if !(e.modifiers.contains(Modifiers::CONTROL)
+                    || e.modifiers.contains(Modifiers::META))
+                {
                     return;
                 }
                 let Key::Character(text) = &e.key else { return };

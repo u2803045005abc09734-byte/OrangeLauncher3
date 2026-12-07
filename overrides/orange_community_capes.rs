@@ -23,7 +23,8 @@ const PREVIEW_TEXTURE_WIDTH: u32 = 1024;
 
 fn encode_png(img: &image::RgbaImage) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
     Some(out)
 }
 
@@ -42,10 +43,20 @@ fn prepare_cape(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         resize(&front, THUMB_WIDTH, THUMB_HEIGHT, FilterType::Triangle)
     } else {
         let k = (THUMB_WIDTH / front.width()).max(1);
-        resize(&front, front.width() * k, front.height() * k, FilterType::Nearest)
+        resize(
+            &front,
+            front.width() * k,
+            front.height() * k,
+            FilterType::Nearest,
+        )
     };
     let texture = if img.width() > PREVIEW_TEXTURE_WIDTH {
-        encode_png(&resize(&img, PREVIEW_TEXTURE_WIDTH, PREVIEW_TEXTURE_WIDTH / 2, FilterType::Triangle))?
+        encode_png(&resize(
+            &img,
+            PREVIEW_TEXTURE_WIDTH,
+            PREVIEW_TEXTURE_WIDTH / 2,
+            FilterType::Triangle,
+        ))?
     } else {
         data.to_vec()
     };
@@ -71,22 +82,29 @@ impl Component for CommunityCapes {
                 busy.set(true);
                 match orange_api::community_capes().await {
                     Ok(capes) => {
-                        let cache = std::env::temp_dir().join("OrangeClient").join("community-capes");
+                        let cache = std::env::temp_dir()
+                            .join("OrangeClient")
+                            .join("community-capes");
                         let mut found = Vec::new();
                         if tokio::fs::create_dir_all(&cache).await.is_ok() {
                             for cape in capes.into_iter().take(24) {
-                                if let Ok(data) = orange_api::download_cape_texture(&cape.texture_url).await {
-                                    let path = cache.join(format!("{}.png", cape.minecraft_uuid.simple()));
+                                if let Ok(data) =
+                                    orange_api::download_cape_texture(&cape.texture_url).await
+                                {
+                                    let path =
+                                        cache.join(format!("{}.png", cape.minecraft_uuid.simple()));
                                     // Decoding a big cape takes a moment: do it off the UI thread.
-                                    let Ok((data, prepared)) = tokio::task::spawn_blocking(move || {
-                                        let prepared = prepare_cape(&data);
-                                        (data, prepared)
-                                    })
-                                    .await
+                                    let Ok((data, prepared)) =
+                                        tokio::task::spawn_blocking(move || {
+                                            let prepared = prepare_cape(&data);
+                                            (data, prepared)
+                                        })
+                                        .await
                                     else {
                                         continue;
                                     };
-                                    let (thumb, texture) = prepared.unwrap_or_else(|| (data.clone(), data));
+                                    let (thumb, texture) =
+                                        prepared.unwrap_or_else(|| (data.clone(), data));
                                     if tokio::fs::write(&path, &thumb).await.is_ok() {
                                         found.push(CommunityEntry {
                                             username: cape.username,
@@ -99,7 +117,10 @@ impl Component for CommunityCapes {
                             }
                         }
                         if found.is_empty() {
-                            message.set(Some("No community capes yet — publish yours on the Custom Capes page!".to_string()));
+                            message.set(Some(
+                                "No community capes yet — publish yours on the Custom Capes page!"
+                                    .to_string(),
+                            ));
                         } else {
                             message.set(None);
                         }
@@ -117,7 +138,8 @@ impl Component for CommunityCapes {
         }
 
         let account_query = crate::hooks::use_current_account();
-        let preview_id = crate::hooks::try_default_account(&account_query).map(|account| account.id);
+        let preview_id =
+            crate::hooks::try_default_account(&account_query).map(|account| account.id);
         let current = entries.read().clone();
         let chosen = *selected.read();
         let chosen_entry = chosen.and_then(|index| current.get(index).cloned());
@@ -161,7 +183,11 @@ impl Component for CommunityCapes {
                     .background(colors::component_bg())
                     .border(border_all_color(
                         if is_selected { 2. } else { 1. },
-                        if is_selected { colors::component_border_hover() } else { colors::component_border() },
+                        if is_selected {
+                            colors::component_border_hover()
+                        } else {
+                            colors::component_border()
+                        },
                     ))
                     .on_press(move |_| selected.set(Some(index)))
                     .child(LocalImage::new(cape.preview.clone(), 256, false).picked(true))
@@ -184,7 +210,11 @@ impl Component for CommunityCapes {
             .size(ButtonSize::Small)
             .disabled(*busy.read())
             .on_press(move |_| load())
-            .text(if *busy.read() { "Loading…" } else { "Refresh" });
+            .text(if *busy.read() {
+                "Loading…"
+            } else {
+                "Refresh"
+            });
 
         let mut left = rect()
             .vertical()
@@ -205,7 +235,12 @@ impl Component for CommunityCapes {
             )
             .child(refresh);
         if let Some(text) = message.read().clone() {
-            left = left.child(label().text(text).font_size(text_size(11.)).color(colors::fg_secondary()));
+            left = left.child(
+                label()
+                    .text(text)
+                    .font_size(text_size(11.))
+                    .color(colors::fg_secondary()),
+            );
         }
         left = left.child(list);
 
