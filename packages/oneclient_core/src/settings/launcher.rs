@@ -49,7 +49,7 @@ pub struct ViewState {
     pub filters: BTreeMap<String, String>,
 }
 
-pub const CURRENT_SETTINGS_VERSION: u32 = 2;
+pub const CURRENT_SETTINGS_VERSION: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -113,6 +113,12 @@ impl LauncherSettings {
             // Had no toggle so a saved `false` was never the user's choice
             // dedicated clusters plus one shared cluster may now run together
             self.allow_parallel_running_clusters = true;
+        }
+        if self.settings_version < 3 {
+            // Orange Client: the game console no longer opens by itself on launch. Files written by older
+            // launchers still carry the old default (`true`), so the new default has to be applied once;
+            // the player can switch it back on in the settings afterwards
+            self.open_game_log_on_launch = false;
         }
         self.settings_version = CURRENT_SETTINGS_VERSION;
     }

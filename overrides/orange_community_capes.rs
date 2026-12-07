@@ -15,16 +15,41 @@ struct CommunityEntry {
     texture: bytes::Bytes,
 }
 
-/// Crops the visible front panel of a cape texture (10x16 units at 64x32 scale) and enlarges it crisply.
-fn front_thumbnail(data: &[u8]) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(data).ok()?.to_rgba8();
-    let s = (img.width() / 64).max(1);
-    let front = image::imageops::crop_imm(&img, s, s, 10 * s, 16 * s).to_image();
-    let k = (10 / s).max(1);
-    let big = image::imageops::resize(&front, front.width() * k, front.height() * k, image::imageops::FilterType::Nearest);
+/// Capes can be up to 8192 pixels wide. The gallery therefore keeps two small copies of every cape: a picture of the
+/// visible front panel for the list and a texture of at most 1024 pixels for the 3D preview.
+const THUMB_WIDTH: u32 = 160;
+const THUMB_HEIGHT: u32 = 256;
+const PREVIEW_TEXTURE_WIDTH: u32 = 1024;
+
+fn encode_png(img: &image::RgbaImage) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    big.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
     Some(out)
+}
+
+/// Returns (thumbnail PNG of the front panel, texture PNG for the preview).
+fn prepare_cape(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    use image::imageops::{FilterType, crop_imm, resize};
+
+    let img = image::load_from_memory(data).ok()?.to_rgba8();
+    if img.width() < 64 || img.height() < 32 {
+        return None;
+    }
+    // The front panel is 10x16 cape pixels at offset 1,1; a cape pixel is `s` texture pixels wide.
+    let s = (img.width() / 64).max(1);
+    let front = crop_imm(&img, s, s, 10 * s, 16 * s).to_image();
+    let thumbnail = if front.width() >= THUMB_WIDTH {
+        resize(&front, THUMB_WIDTH, THUMB_HEIGHT, FilterType::Triangle)
+    } else {
+        let k = (THUMB_WIDTH / front.width()).max(1);
+        resize(&front, front.width() * k, front.height() * k, FilterType::Nearest)
+    };
+    let texture = if img.width() > PREVIEW_TEXTURE_WIDTH {
+        encode_png(&resize(&img, PREVIEW_TEXTURE_WIDTH, PREVIEW_TEXTURE_WIDTH / 2, FilterType::Triangle))?
+    } else {
+        data.to_vec()
+    };
+    Some((encode_png(&thumbnail)?, texture))
 }
 
 #[derive(PartialEq)]
@@ -52,13 +77,22 @@ impl Component for CommunityCapes {
                             for cape in capes.into_iter().take(24) {
                                 if let Ok(data) = orange_api::download_cape_texture(&cape.texture_url).await {
                                     let path = cache.join(format!("{}.png", cape.minecraft_uuid.simple()));
-                                    let thumb = front_thumbnail(&data).unwrap_or_else(|| data.clone());
+                                    // Decoding a big cape takes a moment: do it off the UI thread.
+                                    let Ok((data, prepared)) = tokio::task::spawn_blocking(move || {
+                                        let prepared = prepare_cape(&data);
+                                        (data, prepared)
+                                    })
+                                    .await
+                                    else {
+                                        continue;
+                                    };
+                                    let (thumb, texture) = prepared.unwrap_or_else(|| (data.clone(), data));
                                     if tokio::fs::write(&path, &thumb).await.is_ok() {
                                         found.push(CommunityEntry {
                                             username: cape.username,
                                             updated_at: cape.updated_at,
                                             preview: path,
-                                            texture: bytes::Bytes::from(data),
+                                            texture: bytes::Bytes::from(texture),
                                         });
                                     }
                                 }
@@ -130,7 +164,7 @@ impl Component for CommunityCapes {
                         if is_selected { colors::component_border_hover() } else { colors::component_border() },
                     ))
                     .on_press(move |_| selected.set(Some(index)))
-                    .child(LocalImage::new(cape.preview.clone(), 256, false))
+                    .child(LocalImage::new(cape.preview.clone(), 256, false).picked(true))
                     .into_element(),
             );
         }

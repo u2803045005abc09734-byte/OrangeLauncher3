@@ -82,16 +82,22 @@ impl<S: Subscriber> Layer<S> for ConsoleLayer {
         let first = rest.next().unwrap_or_default();
         let _ = tx.send(ConsoleLine {
             level,
-            text: format!("{prefix}{first}").into(),
+            text: hide_private(&format!("{prefix}{first}")),
         });
 
         for line in rest {
             let _ = tx.send(ConsoleLine {
                 level,
-                text: line.into(),
+                text: hide_private(line),
             });
         }
     }
+}
+
+/// The console is what people screenshot, so it hides what the game log hides too:
+/// tokens, account names and the folder name of the user profile in every path
+fn hide_private(line: &str) -> Arc<str> {
+    Arc::from(oneclient_cluster::logs::censor(line).as_ref())
 }
 
 /// Renders non-message fields as `key=value` matching what `fmt` writes to stdout

@@ -218,8 +218,9 @@ pub async fn download_cape_texture(texture_path: &str) -> Result<Vec<u8>, String
         .bytes()
         .await
         .map_err(|_| "Could not read the Orange cape image.".to_string())?;
-    if bytes.is_empty() || bytes.len() > 1024 * 1024 {
-        return Err("The Orange cape image is empty or larger than 1 MiB.".to_string());
+    // Capes may be up to 8192 pixels wide, which the server accepts as a PNG of up to 16 MiB.
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+        return Err("The Orange cape image is empty or larger than 16 MiB.".to_string());
     }
     Ok(bytes.to_vec())
 }
