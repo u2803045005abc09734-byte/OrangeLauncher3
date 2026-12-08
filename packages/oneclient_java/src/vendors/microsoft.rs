@@ -103,7 +103,7 @@ async fn resolve_package(
         return Ok(None);
     };
 
-    let response = net.send(Request::new(Method::GET, url)).await?;
+    let response = net.send(Request::new(Method::GET, url.clone())).await?;
     let status = response.status();
     let body = response
         .text()
@@ -119,40 +119,76 @@ async fn resolve_package(
         return Ok(None);
     }
 
-    let Some(build) = parse_checksum_file(&body, major) else {
+    let Some(package) = package_from_checksum(&url, &body, major, arch) else {
         tracing::debug!(
             major,
-            "Microsoft returned a non-checksum response for the selected archive; skipping the major"
+            "Microsoft's checksum file does not describe the archive linked beside it; skipping the major"
         );
         return Ok(None);
     };
 
+    Ok(Some(package))
+}
+
+/// Microsoft's page links every archive next to its checksum file: the same URL plus this suffix.
+const CHECKSUM_SUFFIX: &str = ".sha256sum.txt";
+
+/// Pairs the archive linked on Microsoft's page with the checksum published beside it.
+///
+/// The archive is taken from that link, not from the name written inside the checksum file. For a
+/// respin (`-1`) the file can still carry the original release's name, and downloading that name
+/// fetches the older archive, which can never match the respin's checksum.
+fn package_from_checksum(
+    checksum_url: &Url,
+    body: &str,
+    major: u32,
+    arch: &str,
+) -> Option<JavaPackage> {
+    let archive_url = Url::parse(checksum_url.as_str().strip_suffix(CHECKSUM_SUFFIX)?).ok()?;
+    let archive_name = archive_url.path_segments()?.next_back()?.to_string();
+
+    let build = parse_checksum_file(body, major)?;
+
     // Do not install a checksum for a different OS, architecture or archive kind.
     let expected_suffix = format!("-{MICROSOFT_OS}-{arch}.{}", MICROSOFT_EXT.0);
-    if !build.filename.ends_with(&expected_suffix) {
+    if !archive_name.ends_with(&expected_suffix) || !build.filename.ends_with(&expected_suffix) {
         tracing::warn!(
             major,
-            filename = %build.filename,
-            "Microsoft checksum filename does not match the host; skipping the major"
+            archive = %archive_name,
+            checksum_for = %build.filename,
+            "Microsoft's archive or checksum name does not match the host; skipping the major"
         );
-        return Ok(None);
+        return None;
     }
 
-    Ok(Some(
+    // The checksum has to describe the same release as the archive it sits next to.
+    let java_version = version_from_filename(&archive_name)?;
+    if java_version != build.java_version {
+        tracing::warn!(
+            major,
+            archive = %archive_name,
+            checksum_for = %build.filename,
+            "Microsoft's checksum file belongs to a different release than its archive link; skipping the major"
+        );
+        return None;
+    }
+
+    Some(
         JavaPackage {
             archive: MICROSOFT_EXT.1,
-            download_url: download_url(&build.filename),
-            java_version: build.java_version,
-            name: build.filename,
+            download_url: archive_url.to_string(),
+            java_version,
+            name: archive_name,
             vendor: JavaVendor::Microsoft,
             checksum: None,
             size: None,
         }
         .with_checksum(Some(build.checksum)),
-    ))
+    )
 }
 
 struct MicrosoftBuild {
+    /// The archive name written inside the checksum file
     filename: String,
     java_version: Vec<u32>,
     checksum: Checksum,
@@ -162,10 +198,7 @@ struct MicrosoftBuild {
 /// The matching link includes the current patch-respin suffix (for example -1).
 fn checksum_url_from_page(html: &str, major: u32, arch: &str) -> Option<Url> {
     let prefix = format!("https://aka.ms/download-jdk/microsoft-jdk-{major}.");
-    let suffix = format!(
-        "-{MICROSOFT_OS}-{arch}.{}.sha256sum.txt",
-        MICROSOFT_EXT.0
-    );
+    let suffix = format!("-{MICROSOFT_OS}-{arch}.{}.sha256sum.txt", MICROSOFT_EXT.0);
     let mut remaining = html;
 
     while let Some(index) = remaining.find(&prefix) {
@@ -225,11 +258,6 @@ fn version_from_filename(filename: &str) -> Option<Vec<u32>> {
     (!parts.is_empty()).then_some(parts)
 }
 
-/// Use the exact versioned URL named by the checksum file to avoid release drift.
-fn download_url(filename: &str) -> String {
-    format!("https://aka.ms/download-jdk/{filename}")
-}
-
 fn publishes_host_build(major: u32, arch: &str) -> bool {
     if HostTarget::CURRENT.is_musl() {
         return arch == "x64" && MICROSOFT_ALPINE_MAJORS.contains(&major);
@@ -272,9 +300,7 @@ mod tests {
             "microsoft-jdk-21.0.13.1-1-{MICROSOFT_OS}-x64.{}",
             MICROSOFT_EXT.0
         );
-        let checksum_link = format!(
-            "https://aka.ms/download-jdk/{filename}.sha256sum.txt"
-        );
+        let checksum_link = format!("https://aka.ms/download-jdk/{filename}.sha256sum.txt");
         let html = format!("<a href=\"{checksum_link}\">sha256</a>");
         let resolved = checksum_url_from_page(&html, 21, "x64").expect("a matching link");
 
@@ -304,13 +330,89 @@ mod tests {
         let line = "bf27a5d6298c736af8daf5b8c883098e83291446e5766118d8a5ea6a2617195d  microsoft-jdk-21.0.13.1-1-windows-x64.zip";
         let build = parse_checksum_file(line, 21).expect("a respun build");
 
-        assert_eq!(
-            build.filename,
-            "microsoft-jdk-21.0.13.1-1-windows-x64.zip"
-        );
+        assert_eq!(build.filename, "microsoft-jdk-21.0.13.1-1-windows-x64.zip");
         assert_eq!(build.java_version, vec![21, 0, 13, 1]);
         assert_eq!(build.checksum.algorithm, polyio::ChecksumAlgorithm::Sha256);
         assert!(build.checksum.is_well_formed());
+    }
+
+    const HASH: &str = "206e1fff36e6651cf3317901f185b66e755b4a4cbac916260b3595444deb5452";
+
+    fn host_archive(version: &str) -> String {
+        format!(
+            "microsoft-jdk-{version}-{MICROSOFT_OS}-x64.{}",
+            MICROSOFT_EXT.0
+        )
+    }
+
+    fn checksum_link(archive: &str) -> Url {
+        Url::parse(&format!(
+            "https://aka.ms/download-jdk/{archive}{CHECKSUM_SUFFIX}"
+        ))
+        .expect("a valid link")
+    }
+
+    #[test]
+    fn the_archive_comes_from_the_page_link_not_from_the_name_inside_the_checksum_file() {
+        let respun = host_archive("21.0.13.1-1");
+        // A respin's checksum file can still name the original release's archive.
+        let body = format!("{HASH}  {}\n", host_archive("21.0.13.1"));
+
+        let package =
+            package_from_checksum(&checksum_link(&respun), &body, 21, "x64").expect("a package");
+
+        assert_eq!(
+            package.download_url,
+            format!("https://aka.ms/download-jdk/{respun}")
+        );
+        assert_eq!(package.name, respun);
+        assert_eq!(package.java_version, vec![21, 0, 13, 1]);
+        assert_eq!(package.vendor, JavaVendor::Microsoft);
+        assert_eq!(
+            package.checksum.as_ref().map(|sum| sum.hex.as_str()),
+            Some(HASH)
+        );
+    }
+
+    #[test]
+    fn a_respin_that_names_itself_in_the_checksum_file_keeps_that_name() {
+        let respun = host_archive("21.0.13.1-1");
+        let body = format!("{HASH}  {respun}\n");
+
+        let package =
+            package_from_checksum(&checksum_link(&respun), &body, 21, "x64").expect("a package");
+
+        assert_eq!(
+            package.download_url,
+            format!("https://aka.ms/download-jdk/{respun}")
+        );
+        assert_eq!(package.name, respun);
+    }
+
+    #[test]
+    fn a_checksum_file_for_another_release_than_the_link_is_refused() {
+        let respun = host_archive("21.0.13.1-1");
+        let body = format!("{HASH}  {}\n", host_archive("21.0.12"));
+
+        assert!(package_from_checksum(&checksum_link(&respun), &body, 21, "x64").is_none());
+    }
+
+    #[test]
+    fn an_archive_for_another_platform_is_refused() {
+        let foreign = "microsoft-jdk-21.0.13.1-1-solaris-x64.zip";
+        let body = format!("{HASH}  {foreign}\n");
+
+        assert!(package_from_checksum(&checksum_link(foreign), &body, 21, "x64").is_none());
+    }
+
+    #[test]
+    fn a_link_that_is_not_a_checksum_link_has_no_archive() {
+        let archive = host_archive("21.0.13.1-1");
+        let not_a_checksum =
+            Url::parse(&format!("https://aka.ms/download-jdk/{archive}")).expect("a valid link");
+        let body = format!("{HASH}  {archive}\n");
+
+        assert!(package_from_checksum(&not_a_checksum, &body, 21, "x64").is_none());
     }
 
     #[test]

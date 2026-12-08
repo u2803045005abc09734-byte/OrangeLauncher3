@@ -345,8 +345,51 @@ impl JavaService {
         self.install_vendor_runtime(vendor, major, true, None).await
     }
 
+    /// Installs from the chosen vendor. When that fails for any reason but the user cancelling, the
+    /// other vendors are tried, so a vendor-side problem (a bad checksum, a missing build, an
+    /// unreachable server) does not leave the game without Java. Each of them still verifies its own
+    /// download; falling back never accepts an unchecked archive.
     #[tracing::instrument(level = "debug", skip(self, progress))]
     async fn install_vendor_runtime(
+        &self,
+        vendor: &JavaVendor,
+        major: u32,
+        native_ok: bool,
+        progress: Option<&GroupedProgressSession>,
+    ) -> JavaResult<JavaRuntime> {
+        let error = match self
+            .install_from_vendor(vendor, major, native_ok, progress)
+            .await
+        {
+            Ok(runtime) => return Ok(runtime),
+            Err(JavaError::Cancelled) => return Err(JavaError::Cancelled),
+            Err(error) => error,
+        };
+
+        tracing::warn!(
+            %vendor,
+            major,
+            "installing Java from the chosen vendor failed: {error}; trying the other vendors"
+        );
+
+        match self
+            .download_for_arches_skipping(major, &runtime_arches(native_ok), progress, Some(vendor))
+            .await
+        {
+            Ok(runtime) => Ok(runtime),
+            Err(fallback) => {
+                tracing::warn!(
+                    major,
+                    "no other vendor could provide Java either: {fallback}"
+                );
+                // The chosen vendor's own error says more than "no package found".
+                Err(error)
+            }
+        }
+    }
+
+    #[tracing::instrument(level = "debug", skip(self, progress))]
+    async fn install_from_vendor(
         &self,
         vendor: &JavaVendor,
         major: u32,
@@ -464,8 +507,14 @@ impl JavaService {
 
         match self.events.ask(prompt).await? {
             Some(chosen) if chosen.value => {
-                self.prepare(LEGACY_MACOS_MAX_MAJOR, native_ok, search_system, false, None)
-                    .await
+                self.prepare(
+                    LEGACY_MACOS_MAX_MAJOR,
+                    native_ok,
+                    search_system,
+                    false,
+                    None,
+                )
+                .await
             }
             Some(_) => Ok(runtime),
             None => Err(JavaError::Cancelled),
@@ -537,6 +586,20 @@ impl JavaService {
         arches: &[HostArch],
         progress: Option<&GroupedProgressSession>,
     ) -> JavaResult<JavaRuntime> {
+        self.download_for_arches_skipping(major, arches, progress, None)
+            .await
+    }
+
+    /// Tries every vendor in turn and keeps the first install that works. `skip` leaves out a
+    /// vendor that has just failed.
+    #[tracing::instrument(level = "debug", skip(self, progress))]
+    async fn download_for_arches_skipping(
+        &self,
+        major: u32,
+        arches: &[HostArch],
+        progress: Option<&GroupedProgressSession>,
+        skip: Option<&JavaVendor>,
+    ) -> JavaResult<JavaRuntime> {
         let attempts: Vec<_> = arches
             .iter()
             .flat_map(|&arch| {
@@ -547,6 +610,9 @@ impl JavaService {
             .collect();
         for (provider, arch) in attempts {
             let vendor = provider.vendor();
+            if skip == Some(&vendor) {
+                continue;
+            }
 
             let packages = provider
                 .list_arch_packages(Some(major), arch, &self.net)

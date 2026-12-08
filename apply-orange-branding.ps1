@@ -160,33 +160,13 @@ Set-OrangeTheme "packages/oneclient_app/assets/themes/light.json" "Orange Light"
 Set-OrangeTheme "packages/oneclient_app/assets/themes/minecraft-dark.json" "Orange Pixel Dark" "#FF7A18"
 Set-OrangeTheme "packages/oneclient_app/assets/themes/minecraft-light.json" "Orange Pixel Light" "#E65C00"
 
-# Keep the old OneClient folder as the migration source, but use Orange Client for all new user data.
+# Orange Client is a separate client from OneClient. It keeps its own data under its own folder and
+# never reads, moves or deletes the folders of a OneClient installation, so both can be installed
+# side by side. (The upstream legacy_dir() stays as it is: after these renames it only points at an
+# Orange-owned Local AppData folder, never at OneClient's.)
 Replace-SourceText "packages/oneclient_common/src/paths.rs" 'const ORGANIZATION: &str = "Polyfrost";' 'const ORGANIZATION: &str = "OrangeClient";'
 Replace-SourceText "packages/oneclient_common/src/paths.rs" 'const APPLICATION: &str = "OneClient";' 'const APPLICATION: &str = "Orange Client";'
 Replace-SourceText "packages/oneclient_common/src/paths.rs" 'const APPLICATION: &str = "OneClient-dev";' 'const APPLICATION: &str = "Orange Client-dev";'
-Replace-SourceText "packages/oneclient_common/src/paths.rs" @'
-pub fn legacy_dir() -> Option<PathBuf> {
-    ProjectDirs::from(QUALIFIER, ORGANIZATION, APPLICATION)
-        .map(|dirs| dirs.data_local_dir().to_path_buf())
-}
-'@ @'
-pub fn legacy_dir() -> Option<PathBuf> {
-    // Migrate existing OneClient settings, account data and game library into Orange Client.
-    {
-        let roaming = BaseDirs::new()?
-            .data_dir()
-            .join("Polyfrost")
-            .join("OneClient");
-        if roaming.join(SETTINGS_FILE).is_file() {
-            return Some(roaming);
-        }
-
-        // Older pre-roaming installs may still have the settings under Local AppData.
-        ProjectDirs::from(QUALIFIER, "Polyfrost", "OneClient")
-            .map(|dirs| dirs.data_local_dir().to_path_buf())
-    }
-}
-'@
 Replace-SourceText "packages/oneclient_common/src/paths.rs" @'
 if cfg!(debug_assertions) {
                 "OneClient-dev"
@@ -200,6 +180,10 @@ if cfg!(debug_assertions) {
                 "Orange Client"
             }
 '@
+$orangePathsCheck = [System.IO.File]::ReadAllText((Get-SourceFile "packages/oneclient_common/src/paths.rs"))
+if ($orangePathsCheck.Contains('.join("Polyfrost")') -or $orangePathsCheck.Contains('"Polyfrost", "OneClient"')) {
+    throw "Orange branding verification failed: Orange Client must never point at the OneClient data folder."
+}
 
 # Use the white Orange mark next to the OrangeClient wordmark throughout the launcher.
 $orangeMarkPath = Join-Path $PSScriptRoot "branding/orange-logo-mark.svg"
