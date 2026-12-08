@@ -345,12 +345,14 @@ impl JavaService {
         self.install_vendor_runtime(vendor, major, true, None).await
     }
 
-    /// Installs from the chosen vendor. When that fails for any reason but the user cancelling, the
-    /// other vendors are tried, so a vendor-side problem (a bad checksum, a missing build, an
-    /// unreachable server) does not leave the game without Java. Each of them still verifies its own
-    /// download; falling back never accepts an unchecked archive.
+    /// For the "Java required" prompt, where the picked vendor is only a hint: the game needs a Java,
+    /// not that vendor's. When the vendor fails for any reason but the user cancelling, the other
+    /// vendors are tried, so a vendor-side problem (a bad checksum, a missing build, an unreachable
+    /// server) does not leave the game without Java. Each of them still verifies its own download;
+    /// falling back never accepts an unchecked archive. Callers that need exactly one vendor, like
+    /// the Java settings and the Microsoft auto-install, use `install_vendor_runtime` instead.
     #[tracing::instrument(level = "debug", skip(self, progress))]
-    async fn install_vendor_runtime(
+    async fn install_vendor_runtime_or_fall_back(
         &self,
         vendor: &JavaVendor,
         major: u32,
@@ -358,7 +360,7 @@ impl JavaService {
         progress: Option<&GroupedProgressSession>,
     ) -> JavaResult<JavaRuntime> {
         let error = match self
-            .install_from_vendor(vendor, major, native_ok, progress)
+            .install_vendor_runtime(vendor, major, native_ok, progress)
             .await
         {
             Ok(runtime) => return Ok(runtime),
@@ -388,8 +390,9 @@ impl JavaService {
         }
     }
 
+    /// Installs from exactly this vendor; a failure is the caller's to handle.
     #[tracing::instrument(level = "debug", skip(self, progress))]
-    async fn install_from_vendor(
+    async fn install_vendor_runtime(
         &self,
         vendor: &JavaVendor,
         major: u32,
@@ -553,7 +556,7 @@ impl JavaService {
                 Some(vendor) => {
                     let vendor = JavaVendor::from_str(vendor)
                         .unwrap_or_else(|_| JavaVendor::Other(vendor.to_string()));
-                    self.install_vendor_runtime(&vendor, major, native_ok, progress)
+                    self.install_vendor_runtime_or_fall_back(&vendor, major, native_ok, progress)
                         .await
                 }
                 None => self.download_and_register(major, native_ok, progress).await,
