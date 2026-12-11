@@ -37,8 +37,10 @@ pub const MCLOGS_API_URL: &str = "https://api.mclo.gs/1";
 pub const SKYCLIENT_BASE_URL: &str =
     "https://raw.githubusercontent.com/SkyblockClient/SkyblockClient-REPO/refs/heads/main/v1";
 pub const META_URL_BASE: &str = "https://data-v2.polyfrost.org";
-pub const TOS_URL: &str = "https://polyfrost.org/legal/terms";
-pub const PRIVACY_URL: &str = "https://polyfrost.org/legal/privacy";
+pub const TOS_URL: &str =
+    "https://github.com/u2803045005abc09734-byte/OrangeLauncher3/blob/orange-client/legal/TERMS.md";
+pub const PRIVACY_URL: &str =
+    "https://github.com/u2803045005abc09734-byte/OrangeLauncher3/blob/orange-client/legal/PRIVACY.md";
 pub const PLUS_BACKEND_URL: &str = "https://plus.polyfrost.org";
 pub const CRASH_DATA_URL: &str =
     "https://raw.githubusercontent.com/Polyfrost/CrashData/refs/heads/main/crashes.json";

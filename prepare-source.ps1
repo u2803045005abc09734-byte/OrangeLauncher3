@@ -153,3 +153,4 @@ Write-Host "Patched source: $source"
 # Apply Orange Client product branding after upstream changes and security overrides.
 & (Join-Path $root "apply-orange-branding.ps1")
 & (Join-Path $root "apply-orange-data-dir.ps1")
+& (Join-Path $root "apply-orange-content.ps1")

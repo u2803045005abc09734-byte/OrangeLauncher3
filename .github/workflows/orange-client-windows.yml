@@ -13,6 +13,8 @@ on:
       - "prepare-source.ps1"
       - "apply-orange-branding.ps1"
       - "apply-orange-data-dir.ps1"
+      - "apply-orange-content.ps1"
+      - "legal/**"
       - "generate-icon.py"
       - "Cargo.toml"
       - "packages/oneclient_java/**"
