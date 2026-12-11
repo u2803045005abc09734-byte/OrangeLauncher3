@@ -3,16 +3,26 @@ use std::path::PathBuf;
 use freya::prelude::*;
 
 use crate::components::{Button, ButtonSize, ButtonVariant, LocalImage, PlayerModel, ScrollArea};
-use crate::orange_api;
+use crate::orange_api::{self, OrangeSession};
 use crate::theme::{colors, rounded, text_size};
 use crate::ui::border_all_color;
 
 #[derive(Clone)]
 struct CommunityEntry {
+    minecraft_uuid: uuid::Uuid,
     username: String,
     updated_at: String,
+    /// Server path of the full-detail cape; "Use this cape" downloads the original from here.
+    texture_url: String,
     preview: PathBuf,
     texture: bytes::Bytes,
+}
+
+/// Sets a state from a background task, ignoring it if the page has been closed in the meantime.
+fn try_set<T: 'static>(mut state: State<T>, value: T) {
+    if let Some(mut slot) = state.try_write() {
+        *slot = value;
+    }
 }
 
 /// Capes can be up to 8192 pixels wide. The gallery therefore keeps two small copies of every cape: a picture of the
@@ -74,6 +84,13 @@ impl Component for CommunityCapes {
         let busy = use_state(|| false);
         let loaded = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
 
+        // Single sign-in with the launcher's Microsoft account (needed to put a cape on your own account).
+        let session = use_state(|| None::<OrangeSession>);
+        let notice = use_state(|| None::<String>);
+        let applying = use_state(|| false);
+        let signing_in = use_state(|| false);
+        orange_api::use_auto_session(session, notice, signing_in, |_| {});
+
         let load = move || {
             let mut entries = entries;
             let mut message = message;
@@ -107,8 +124,10 @@ impl Component for CommunityCapes {
                                         prepared.unwrap_or_else(|| (data.clone(), data));
                                     if tokio::fs::write(&path, &thumb).await.is_ok() {
                                         found.push(CommunityEntry {
+                                            minecraft_uuid: cape.minecraft_uuid,
                                             username: cape.username,
                                             updated_at: cape.updated_at,
+                                            texture_url: cape.texture_url,
                                             preview: path,
                                             texture: bytes::Bytes::from(texture),
                                         });
@@ -171,6 +190,57 @@ impl Component for CommunityCapes {
                     .into_element(),
             });
 
+        // "Use this cape": downloads the full-detail original of the selected cape and sets it as your own cape.
+        // It is published as a private cape (still shown to other Orange Client players in game), so the community
+        // list does not fill up with copies of the same cape.
+        let signed_in = session.read().clone();
+        let use_button = {
+            let entry = chosen_entry.clone();
+            let session = signed_in.clone();
+            Button::new()
+                .primary()
+                .size(ButtonSize::Large)
+                .disabled(entry.is_none() || session.is_none() || *applying.read() || *signing_in.read())
+                .on_press(move |_| {
+                    let (Some(active), Some(entry)) = (session.clone(), entry.clone()) else {
+                        return;
+                    };
+                    if Some(entry.minecraft_uuid) == active.minecraft_account_id {
+                        try_set(notice, Some("This is already your own cape.".to_string()));
+                        return;
+                    }
+                    spawn_global(async move {
+                        try_set(applying, true);
+                        try_set(notice, Some(format!("Applying {}'s cape…", entry.username)));
+                        let result = async {
+                            // The gallery only keeps small copies, so the original is fetched again here.
+                            let png = orange_api::download_cape_texture(&entry.texture_url).await?;
+                            orange_api::publish_cape(&active.access_token, png, true).await
+                        }
+                        .await;
+                        match result {
+                            Ok(()) => try_set(
+                                notice,
+                                Some(format!(
+                                    "You now use {}'s cape. Other Orange Client players will see it in game.",
+                                    entry.username
+                                )),
+                            ),
+                            Err(error) => try_set(
+                                notice,
+                                Some(error.trim_start_matches("AUTH:").trim().to_string()),
+                            ),
+                        }
+                        try_set(applying, false);
+                    });
+                })
+                .text(if *applying.read() {
+                    "Applying…"
+                } else {
+                    "Use this cape"
+                })
+        };
+
         let mut cells: Vec<Element> = Vec::new();
         for (index, cape) in current.iter().enumerate() {
             let is_selected = chosen == Some(index);
@@ -229,7 +299,7 @@ impl Component for CommunityCapes {
             )
             .child(
                 label()
-                    .text("Capes published by other Orange Client players. Select one to preview it on your own skin.")
+                    .text("Capes published by other Orange Client players. Select one to preview it on your own skin, then press “Use this cape” to wear it in game.")
                     .font_size(text_size(12.))
                     .color(colors::fg_secondary()),
             )
@@ -243,6 +313,36 @@ impl Component for CommunityCapes {
             );
         }
         left = left.child(list);
+
+        let mut side = rect()
+            .vertical()
+            .width(Size::px(240.))
+            .spacing(12.)
+            .child(preview);
+        if let Some(entry) = chosen_entry.as_ref() {
+            side = side.child(
+                label()
+                    .text(format!("{}'s cape", entry.username))
+                    .font_size(text_size(12.))
+                    .font_weight(FontWeight::BOLD),
+            );
+        }
+        side = side.child(use_button);
+        if let Some(text) = notice.read().clone() {
+            side = side.child(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new_symmetric(8., 10.))
+                    .corner_radius(rounded(8.))
+                    .background(colors::component_bg())
+                    .child(
+                        label()
+                            .text(text)
+                            .font_size(text_size(11.))
+                            .color(colors::fg_secondary()),
+                    ),
+            );
+        }
 
         rect()
             .horizontal()
@@ -259,7 +359,7 @@ impl Component for CommunityCapes {
                 rect()
                     .vertical()
                     .padding(Gaps::new(56., 40., 0., 0.))
-                    .child(preview),
+                    .child(side),
             )
     }
 }
