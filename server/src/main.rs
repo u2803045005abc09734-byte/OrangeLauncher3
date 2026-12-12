@@ -37,6 +37,8 @@ struct AppState {
     pool: PgPool,
     session_ttl_days: i64,
     minecraft_http: reqwest::Client,
+    /// Where the Minecraft access token is verified (overridable with MINECRAFT_PROFILE_URL for tests).
+    minecraft_profile_url: String,
 }
 
 /// Small in-memory fixed-window rate limiter (per client IP). Protects against brute force and flooding.
@@ -280,10 +282,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .user_agent("OrangeClient/1.0")
         .build()?;
 
+    let minecraft_profile_url = env::var("MINECRAFT_PROFILE_URL")
+        .unwrap_or_else(|_| "https://api.minecraftservices.com/minecraft/profile".to_owned());
+
     let state = AppState {
         pool,
         session_ttl_days,
         minecraft_http,
+        minecraft_profile_url,
     };
 
     let protected_routes = Router::new()
@@ -476,44 +482,62 @@ async fn minecraft_login(
 
     let response = state
         .minecraft_http
-        .get("https://api.minecraftservices.com/minecraft/profile")
+        .get(&state.minecraft_profile_url)
         .bearer_auth(minecraft_token)
         .send()
         .await
-        .map_err(|_| ApiError::bad_gateway())?;
+        .map_err(|error| {
+            tracing::warn!(%error, "minecraft login: the profile service could not be reached");
+            ApiError::bad_gateway()
+        })?;
 
     if response.status() == StatusCode::UNAUTHORIZED || response.status() == StatusCode::FORBIDDEN {
+        tracing::warn!(status = %response.status(), "minecraft login: the Minecraft token was rejected");
         return Err(ApiError::minecraft_unauthorized());
     }
     if !response.status().is_success() {
+        tracing::warn!(status = %response.status(), "minecraft login: the profile service answered with an error");
         return Err(ApiError::bad_gateway());
     }
 
-    let profile = response
-        .json::<MinecraftProfile>()
-        .await
-        .map_err(|_| ApiError::bad_gateway())?;
+    let profile = response.json::<MinecraftProfile>().await.map_err(|error| {
+        tracing::warn!(%error, "minecraft login: the profile answer could not be read");
+        ApiError::bad_gateway()
+    })?;
     if !valid_username(&profile.name) {
+        tracing::warn!("minecraft login: the profile name is not a valid Minecraft name");
         return Err(ApiError::minecraft_unauthorized());
     }
     let minecraft_uuid =
         Uuid::parse_str(&profile.id).map_err(|_| ApiError::minecraft_unauthorized())?;
     let username_normalized = profile.name.to_ascii_lowercase();
 
-    // A name collision with a legacy password-based Orange account must not
-    // silently transfer that account's friends to a different Minecraft UUID.
-    let name_owner = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
-        "SELECT id, minecraft_uuid FROM users WHERE username_normalized = $1",
+    let mut tx = state.pool.begin().await?;
+
+    // The Minecraft token proves who owns this name right now, so that owner wins. Any other account that
+    // still holds the name is either an old password account that was registered without proof, or the
+    // account of a player who has since renamed on Mojang's side. It is not deleted and keeps all its
+    // data, it only gets a different (generated) name so that the verified player can sign in.
+    let name_owner = sqlx::query_as::<_, (Uuid, String, Option<Uuid>)>(
+        "SELECT id, username, minecraft_uuid FROM users WHERE username_normalized = $1 FOR UPDATE",
     )
     .bind(&username_normalized)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?;
-    if let Some((_, linked_uuid)) = name_owner
-        && linked_uuid != Some(minecraft_uuid)
+    if let Some((owner_id, owner_name, owner_uuid)) = name_owner
+        && owner_uuid != Some(minecraft_uuid)
     {
-        return Err(ApiError::conflict(
-            "this Minecraft name is already attached to another Orange account",
-        ));
+        let freed_name = freed_username(&owner_name, owner_id);
+        sqlx::query("UPDATE users SET username = $2, username_normalized = $3 WHERE id = $1")
+            .bind(owner_id)
+            .bind(&freed_name)
+            .bind(freed_name.to_ascii_lowercase())
+            .execute(&mut *tx)
+            .await?;
+        tracing::info!(
+            legacy_password_account = owner_uuid.is_none(),
+            "minecraft login: moved an older account out of the way of the verified owner of its name"
+        );
     }
 
     let (user_id, created_at) = sqlx::query_as::<_, (Uuid, DateTime<Utc>)>(
@@ -528,10 +552,12 @@ async fn minecraft_login(
     .bind(&profile.name)
     .bind(&username_normalized)
     .bind(minecraft_uuid)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let (access_token, expires_at) = create_session(&state, user_id).await?;
+    tracing::info!("minecraft login: signed in a verified player");
     Ok(Json(AuthResponse {
         access_token,
         token_type: "Bearer",
@@ -542,6 +568,18 @@ async fn minecraft_login(
             created_at,
         },
     }))
+}
+
+/// A name for an older account that has to make room: at most 16 characters (the database limit), unique
+/// because it carries the start of the account id, and clearly generated.
+fn freed_username(old_name: &str, id: Uuid) -> String {
+    let suffix = id.simple().to_string();
+    let keep: String = old_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(6)
+        .collect();
+    format!("{keep}_{}", &suffix[..8])
 }
 
 async fn require_auth(
@@ -880,10 +918,14 @@ async fn client_heartbeat(
     .await?;
 
     if updated.rows_affected() == 0 {
+        tracing::warn!(
+            "heartbeat refused: the session belongs to an account without a Minecraft link"
+        );
         return Err(ApiError::conflict(
             "link a verified Minecraft account before publishing Orange Client presence",
         ));
     }
+    tracing::debug!("heartbeat");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -912,6 +954,7 @@ async fn client_presence(
     }
     uuids.sort_unstable();
     uuids.dedup();
+    let asked = uuids.len();
 
     let online_uuids = sqlx::query_scalar::<_, Uuid>(
         "SELECT minecraft_uuid
@@ -923,6 +966,8 @@ async fn client_presence(
     .fetch_all(&state.pool)
     .await?;
 
+    // Counts only, no names or ids: enough to see in the logs whether players find each other.
+    tracing::info!(asked, online = online_uuids.len(), "presence lookup");
     Ok(Json(PresenceResponse { online_uuids }))
 }
 
@@ -1228,6 +1273,22 @@ fn valid_username(username: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freed_names_fit_the_database_limits_and_differ_per_account() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        for old in ["Dark", "a_very_long_old_name", "___", "x"] {
+            let name = freed_username(old, first);
+            assert!((3..=16).contains(&name.chars().count()), "{name}");
+            assert!(name.is_ascii());
+        }
+        assert_ne!(
+            freed_username("Dark", first),
+            freed_username("Dark", second)
+        );
+        assert!(freed_username("Dark", first).starts_with("Dark_"));
+    }
 
     fn png_of(width: u32, height: u32) -> Vec<u8> {
         let mut out = Vec::new();
